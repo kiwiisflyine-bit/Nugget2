@@ -71,6 +71,11 @@ final class SearchViewModel {
     var localAlbums: [AlbumEntity] = []
     var localPlaylists: [PlaylistEntity] = []
 
+    var localSpotifySongs: [SongItem] = []
+    var localSpotifyArtists: [ArtistItem] = []
+    var localSpotifyAlbums: [AlbumItem] = []
+    var localSpotifyPlaylists: [PlaylistItem] = []
+
     // MARK: - Filtering & sorting
 
     var selectedSectionFilter: String?
@@ -158,6 +163,21 @@ final class SearchViewModel {
 
     private var librarySections: [SearchSection] {
         var sections: [SearchSection] = []
+        if SettingsStore.shared.librarySource == .spotify {
+            if !localSpotifySongs.isEmpty {
+                sections.append(SearchSection(title: "Songs", items: localSpotifySongs.map(YTItem.song)))
+            }
+            if !localSpotifyAlbums.isEmpty {
+                sections.append(SearchSection(title: "Albums", items: localSpotifyAlbums.map(YTItem.album)))
+            }
+            if !localSpotifyArtists.isEmpty {
+                sections.append(SearchSection(title: "Artists", items: localSpotifyArtists.map(YTItem.artist)))
+            }
+            if !localSpotifyPlaylists.isEmpty {
+                sections.append(SearchSection(title: "Playlists", items: localSpotifyPlaylists.map(YTItem.playlist)))
+            }
+            return sections
+        }
         if !localSongs.isEmpty {
             sections.append(SearchSection(title: "Songs", items: localSongs.toSongItems().map(YTItem.song)))
         }
@@ -288,6 +308,69 @@ final class SearchViewModel {
     }
 
     private func fetchResults(for query: String) async {
+        if SettingsStore.shared.librarySource == .spotify, SpotifyAccountStore.shared.isLoggedIn {
+            async let localMatch = try? SpotifyLibraryStore.shared.searchLocal(query: query)
+            let catalog = await SpotifyLibraryService.shared.searchCatalog(query: query, limit: 20)
+            guard query == submittedQuery else { return }
+
+            if let local = await localMatch {
+                localSpotifySongs = local.tracks.toSongItems()
+                localSpotifyAlbums = local.albums.map {
+                    AlbumItem(
+                        browseId: "spotify:album:\($0.id)",
+                        title: $0.title,
+                        artists: $0.artistName.map { [YTArtist(name: $0, id: nil)] } ?? [],
+                        thumbnailUrl: $0.thumbnailUrl,
+                        isExplicit: false
+                    )
+                }
+                localSpotifyArtists = local.artists.map {
+                    ArtistItem(browseId: "spotify:artist:\($0.id)", name: $0.name, thumbnailUrl: $0.thumbnailUrl, isSubscribed: false)
+                }
+                localSpotifyPlaylists = local.playlists.map {
+                    PlaylistItem(id: "spotify:playlist:\($0.id)", title: $0.name, author: $0.ownerName, thumbnailUrl: $0.thumbnailUrl, songCount: $0.remoteSongCount)
+                }
+            }
+
+            let effectiveSongs = !catalog.songs.isEmpty ? catalog.songs.toSongItems() : localSpotifySongs
+            let effectiveArtists = !catalog.artists.isEmpty ? catalog.artists.map {
+                ArtistItem(browseId: "spotify:artist:\($0.id)", name: $0.name, thumbnailUrl: $0.thumbnailUrl, isSubscribed: false)
+            } : localSpotifyArtists
+            let effectiveAlbums = !catalog.albums.isEmpty ? catalog.albums.map {
+                AlbumItem(
+                    browseId: "spotify:album:\($0.id)",
+                    title: $0.title,
+                    artists: $0.artistName.map { [YTArtist(name: $0, id: nil)] } ?? [],
+                    thumbnailUrl: $0.thumbnailUrl,
+                    isExplicit: false
+                )
+            } : localSpotifyAlbums
+            let effectivePlaylists = !catalog.playlists.isEmpty ? catalog.playlists.map {
+                PlaylistItem(id: "spotify:playlist:\($0.id)", title: $0.name, author: $0.ownerName, thumbnailUrl: $0.thumbnailUrl, songCount: $0.remoteSongCount)
+            } : localSpotifyPlaylists
+
+            var sections: [SearchSection] = []
+            if !effectiveSongs.isEmpty {
+                sections.append(SearchSection(title: "Songs", items: effectiveSongs.map(YTItem.song)))
+            }
+            if !effectiveArtists.isEmpty {
+                sections.append(SearchSection(title: "Artists", items: effectiveArtists.map(YTItem.artist)))
+            }
+            if !effectiveAlbums.isEmpty {
+                sections.append(SearchSection(title: "Albums", items: effectiveAlbums.map(YTItem.album)))
+            }
+            if !effectivePlaylists.isEmpty {
+                sections.append(SearchSection(title: "Playlists", items: effectivePlaylists.map(YTItem.playlist)))
+            }
+            results = sections
+            selectedSectionFilter = nil
+            isShowingLibrary = false
+            heroArtist = nil
+            heroSongs = []
+            phase = results.isEmpty ? .noResults : .results
+            return
+        }
+
         do {
             async let localResults = try? SearchService.shared.localSearch(query: query)
             let searchRaw = try await SearchService.shared.search(query: query)
