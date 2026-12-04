@@ -288,59 +288,6 @@ final class SearchViewModel {
     }
 
     private func fetchResults(for query: String) async {
-        if SettingsStore.shared.librarySource == .spotify, SpotifyAccountStore.shared.isLoggedIn {
-            let catalog = await SpotifyLibraryService.shared.searchCatalog(query: query, limit: 20)
-            guard query == submittedQuery else { return }
-
-            var sections: [SearchSection] = []
-            if !catalog.songs.isEmpty {
-                sections.append(SearchSection(title: "Songs", items: catalog.songs.toSongItems().map(YTItem.song)))
-            }
-            if !catalog.artists.isEmpty {
-                sections.append(SearchSection(
-                    title: "Artists",
-                    items: catalog.artists.map {
-                        .artist(ArtistItem(browseId: "spotify:artist:\($0.id)", name: $0.name, thumbnailUrl: $0.thumbnailUrl, isSubscribed: false))
-                    }
-                ))
-            }
-            if !catalog.albums.isEmpty {
-                sections.append(SearchSection(
-                    title: "Albums",
-                    items: catalog.albums.map {
-                        .album(AlbumItem(
-                            browseId: "spotify:album:\($0.id)",
-                            title: $0.title,
-                            artists: $0.artistName.map { [YTArtist(name: $0, id: nil)] } ?? [],
-                            thumbnailUrl: $0.thumbnailUrl,
-                            isExplicit: false
-                        ))
-                    }
-                ))
-            }
-            if !catalog.playlists.isEmpty {
-                sections.append(SearchSection(
-                    title: "Playlists",
-                    items: catalog.playlists.map {
-                        .playlist(PlaylistItem(
-                            id: "spotify:playlist:\($0.id)",
-                            title: $0.name,
-                            author: $0.ownerName,
-                            thumbnailUrl: $0.thumbnailUrl,
-                            songCount: $0.remoteSongCount
-                        ))
-                    }
-                ))
-            }
-            results = sections
-            selectedSectionFilter = nil
-            isShowingLibrary = false
-            heroArtist = nil
-            heroSongs = []
-            phase = results.isEmpty ? .noResults : .results
-            return
-        }
-
         do {
             async let localResults = try? SearchService.shared.localSearch(query: query)
             let searchRaw = try await SearchService.shared.search(query: query)
