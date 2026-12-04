@@ -76,11 +76,8 @@ actor SpotifyHomeService {
     // MARK: - Remote Spotify Home + Recommendations
 
     func fetchRemoteHome(facet: String? = nil) async -> (page: HomePage, phase2: [HomeSection]) {
+        let isFilteredTopic = !(facet ?? "").isEmpty && facet?.lowercased() != "all"
         async let homeJson = SpotifyLibraryService.shared.fetchHomeQuery(facet: facet)
-        async let restBrowse = SpotifyLibraryService.shared.fetchRESTBrowseSections(limit: 12)
-        async let playlists = (try? SpotifyLibraryStore.shared.fetchPlaylists(limit: 12)) ?? []
-        async let likedTracks = (try? SpotifyLibraryStore.shared.fetchLikedTracks(sort: .recentlyAdded)) ?? []
-        async let artists = (try? SpotifyLibraryStore.shared.fetchArtists(limit: 4)) ?? []
 
         var chips: [HomePage.Chip] = []
         var serverSections: [HomePage.Section] = []
@@ -91,9 +88,26 @@ actor SpotifyHomeService {
             serverSections = parsed.sections
         }
 
+        if isFilteredTopic {
+            let page = HomePage(chips: chips, sections: serverSections, continuation: nil)
+            return (page, [])
+        }
+
+        async let restBrowse = SpotifyLibraryService.shared.fetchRESTBrowseSections(limit: 12)
+        async let playlists = (try? SpotifyLibraryStore.shared.fetchPlaylists(limit: 12)) ?? []
+        async let likedTracks = (try? SpotifyLibraryStore.shared.fetchLikedTracks(sort: .recentlyAdded)) ?? []
+        async let artists = (try? SpotifyLibraryStore.shared.fetchArtists(limit: 4)) ?? []
+        async let localRecent = (try? SpotifyLibraryStore.shared.fetchRecentPlayedTracks(limit: 12)) ?? []
+
         let rest = await restBrowse
+        let recentLocal = await localRecent
         if serverSections.isEmpty {
-            if !rest.recentTracks.isEmpty {
+            if !recentLocal.isEmpty {
+                serverSections.append(HomePage.Section(
+                    title: "Recently Played",
+                    items: recentLocal.toSongItems().map(YTItem.song)
+                ))
+            } else if !rest.recentTracks.isEmpty {
                 serverSections.append(HomePage.Section(
                     title: "Recently Played on Spotify",
                     items: rest.recentTracks.toSongItems().map(YTItem.song)
@@ -133,6 +147,15 @@ actor SpotifyHomeService {
                     }
                 ))
             }
+        } else if !recentLocal.isEmpty,
+                  !serverSections.contains(where: { $0.title.localizedCaseInsensitiveContains("recently played") }) {
+            serverSections.insert(
+                HomePage.Section(
+                    title: "Recently Played",
+                    items: recentLocal.toSongItems().map(YTItem.song)
+                ),
+                at: min(1, serverSections.count)
+            )
         }
 
         var phase2: [HomeSection] = []
@@ -150,8 +173,8 @@ actor SpotifyHomeService {
             }))
         }
 
-        // Daily Discover from a Spotify Liked Song seed
-        if let seedTrack = await likedTracks.shuffled().first {
+        // Daily Discover from a recent play or Spotify Liked Song seed
+        if let seedTrack = recentLocal.first ?? (await likedTracks.shuffled().first) {
             var opts = RadioOptions.default
             opts.limit = 12
             if let radio = await SpotifyRadioService.shared.fetchRadio(for: seedTrack.toSongItem(), options: opts) {
@@ -187,9 +210,16 @@ actor SpotifyHomeService {
         var chips: [HomePage.Chip] = []
         if let homeChips = home["homeChips"] as? [[String: Any]] {
             for chip in homeChips {
-                if let label = (chip["label"] as? [String: Any])?["transformedLabel"] as? String ?? chip["text"] as? String,
-                   let id = chip["id"] as? String ?? chip["uri"] as? String {
-                    chips.append(HomePage.Chip(title: label, params: id))
+                let labelObj = chip["label"] as? [String: Any]
+                let label = (labelObj?["transformedLabel"] as? String)
+                    ?? (labelObj?["text"] as? String)
+                    ?? (chip["text"] as? String)
+                    ?? (chip["title"] as? String)
+                let id = (chip["id"] as? String)
+                    ?? (chip["facetId"] as? String)
+                    ?? (chip["uri"] as? String)
+                if let label = label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                    chips.append(HomePage.Chip(title: label, params: id ?? ""))
                 }
             }
         }
@@ -198,24 +228,39 @@ actor SpotifyHomeService {
         var parsedSections: [HomePage.Section] = []
         var discoveredTracks: [SpotifyTrackEntity] = []
 
-        for section in sectionItems {
+        for (index, section) in sectionItems.enumerated() {
             let sectionData = section["data"] as? [String: Any] ?? [:]
             let rawTitle = ((sectionData["title"] as? [String: Any])?["transformedLabel"] as? String)
+                ?? ((sectionData["title"] as? [String: Any])?["text"] as? String)
                 ?? ((sectionData["heading"] as? [String: Any])?["text"] as? String)
                 ?? (sectionData["title"] as? String)
-            let title = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let trimmedTitle = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let title = trimmedTitle.isEmpty ? (index == 0 ? "Jump Back In" : "") : trimmedTitle
             guard !title.isEmpty else { continue }
 
             let rawItems = ((section["sectionItems"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
             var ytItems: [YTItem] = []
 
             for entry in rawItems {
-                let content = (entry["content"] as? [String: Any]) ?? entry
+                let content = (entry["content"] as? [String: Any])
+                    ?? (entry["item"] as? [String: Any])
+                    ?? (entry["itemV2"] as? [String: Any])
+                    ?? entry
                 let itemData = (content["data"] as? [String: Any]) ?? content
-                let uri = (entry["uri"] as? String) ?? (itemData["uri"] as? String) ?? ""
+                let uri = (entry["uri"] as? String)
+                    ?? (content["uri"] as? String)
+                    ?? (itemData["uri"] as? String)
+                    ?? ""
                 if uri.isEmpty { continue }
 
-                if uri.hasPrefix("spotify:playlist:") {
+                if uri.contains(":collection") {
+                    ytItems.append(.playlist(PlaylistItem(
+                        id: "spotify:collection",
+                        title: (itemData["name"] as? String) ?? "Liked Songs",
+                        author: "Spotify",
+                        thumbnailUrl: nil
+                    )))
+                } else if uri.hasPrefix("spotify:playlist:") {
                     let name = (itemData["name"] as? String) ?? "Playlist"
                     let owner = ((itemData["ownerV2"] as? [String: Any])?["data"] as? [String: Any])?["name"] as? String
                     let imgItems = ((itemData["images"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
