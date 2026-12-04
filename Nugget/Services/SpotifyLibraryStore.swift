@@ -351,7 +351,8 @@ actor SpotifyLibraryStore {
         }
     }
 
-    func recordPlay(videoId: String) async throws {
+    @discardableResult
+    func recordPlay(videoId: String) async throws -> Bool {
         try await db.write { db in
             let spotifyId = SpotifyTrackEntity.spotifyTrackId(fromSynthetic: videoId)
             let row: SpotifyTrackEntity?
@@ -364,10 +365,25 @@ actor SpotifyLibraryStore {
                     arguments: [videoId]
                 )
             }
-            guard var track = row else { return }
+            guard var track = row else { return false }
             track.lastPlayedAt = Date()
             track.playCount += 1
             try track.save(db)
+            return true
+        }
+    }
+
+    func recordPlay(track: SpotifyTrackEntity, youtubeVideoId: String?) async throws {
+        try await db.write { db in
+            let existing = try SpotifyTrackEntity.fetchOne(db, key: track.id)
+            var merged = existing ?? track
+            if let youtubeVideoId, !youtubeVideoId.isEmpty, (merged.youtubeVideoId?.isEmpty != false) {
+                merged.youtubeVideoId = youtubeVideoId
+            }
+            merged.lastPlayedAt = Date()
+            merged.playCount += 1
+            merged.updatedAt = Date()
+            try merged.save(db)
         }
     }
 
