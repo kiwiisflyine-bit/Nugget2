@@ -15,10 +15,19 @@ class LikeStore: ObservableObject {
 
     @Published private(set) var liked: [String: Bool] = [:]
     private var spotifyObserver: NSObjectProtocol?
+    private var spotifyMatchObserver: NSObjectProtocol?
 
     private init() {
         spotifyObserver = NotificationCenter.default.addObserver(
             forName: .spotifyLibraryUpdated,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard SettingsStore.shared.librarySource == .spotify else { return }
+            Task { await self?.refresh() }
+        }
+        spotifyMatchObserver = NotificationCenter.default.addObserver(
+            forName: .spotifyTrackMatched,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -30,6 +39,10 @@ class LikeStore: ObservableObject {
 
     func isLiked(videoId: String) -> Bool {
         liked[videoId] ?? false
+    }
+
+    func isLiked(song: SongItem) -> Bool {
+        liked[song.videoId] ?? false
     }
 
     func refresh() async {
@@ -58,9 +71,6 @@ class LikeStore: ObservableObject {
             if SettingsStore.shared.librarySource == .spotify {
                 try await SpotifyLibraryService.shared.setTrackLiked(song: song, liked: target)
                 await refresh()
-                var afterRefresh = liked
-                afterRefresh[videoId] = target
-                liked = afterRefresh
             } else {
                 if target {
                     try await SyncBridge.mutations.likeSong(videoId: videoId)
@@ -77,6 +87,9 @@ class LikeStore: ObservableObject {
                 Task { await LastFMIntegration.shared.handleLove(artist: artist, track: track, love: target) }
             }
         } catch {
+            var reverted = liked
+            reverted[videoId] = !target
+            liked = reverted
             Log.sync.error("toggleLike failed for videoId=\(videoId) target=\(target) error: \(error) (\(error.localizedDescription))")
         }
     }
