@@ -374,7 +374,7 @@ actor CanvasQueryHashes {
 
     private static let foundTTL: TimeInterval = 12 * 3600
     private static let missedTTL: TimeInterval = 5 * 60
-    private static let maxScripts = 60
+    private static let maxScripts = 120
 
     private var hashes: [String: String] = [:]
     private var checkedAt: [String: Date] = [:]
@@ -454,12 +454,21 @@ actor CanvasQueryHashes {
 
     private func webPlayerScripts(_ text: String) -> [String] {
         var seen = Set<String>()
-        var out: [String] = []
-        let fullPattern = #"https://open\.spotifycdn\.com/cdn/build/(?:web-player|mobile-web-player)/[A-Za-z0-9._~-]+\.js"#
+        var priority: [String] = []
+        var normal: [String] = []
+        func appendScript(_ url: String) {
+            guard seen.insert(url).inserted else { return }
+            let lower = url.lowercased()
+            if lower.contains("home") || lower.contains("xpui") || lower.contains("library") {
+                priority.append(url)
+            } else {
+                normal.append(url)
+            }
+        }
+        let fullPattern = #"https://open\.spotifycdn\.com/cdn/build/(?:web-player|mobile-web-player)/[A-Za-z0-9._~/-]+\.js"#
         if let regex = try? NSRegularExpression(pattern: fullPattern) {
             for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                let url = String(text[Range(match.range, in: text)!])
-                if seen.insert(url).inserted { out.append(url) }
+                appendScript(String(text[Range(match.range, in: text)!]))
             }
         }
         // Discover hashed webpack chunk filenames referenced inside the entry scripts.
@@ -468,11 +477,10 @@ actor CanvasQueryHashes {
             for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
                 guard let range = Range(match.range(at: 1), in: text) else { continue }
                 let file = String(text[range])
-                let url = "https://open.spotifycdn.com/cdn/build/web-player/\(file)"
-                if seen.insert(url).inserted { out.append(url) }
+                appendScript("https://open.spotifycdn.com/cdn/build/web-player/\(file)")
             }
         }
-        return out
+        return priority + normal
     }
 }
 
