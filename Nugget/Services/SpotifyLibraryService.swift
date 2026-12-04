@@ -379,27 +379,38 @@ actor SpotifyLibraryService {
         guard let track = await resolveSpotifyTrack(for: song) else {
             throw SpotifySyncError.requestFailed("Could not match \"\(song.title)\" on Spotify.")
         }
+
+        var mutableTrack = track
+        if !SpotifyTrackMatcher.isSyntheticId(song.videoId) {
+            mutableTrack.youtubeVideoId = song.videoId
+        }
+
+        // Persist locally first so Nugget keeps the liked state even if Spotify's
+        // web-player token lacks write scope on remote endpoints.
+        try await SpotifyLibraryStore.shared.setTrackLiked(mutableTrack, liked: liked)
+        if let ytId = mutableTrack.youtubeVideoId, !ytId.isEmpty {
+            try? await SpotifyLibraryStore.shared.saveMatchedYouTubeVideoId(ytId, forSpotifyTrackId: mutableTrack.id)
+        }
+        await MainActor.run {
+            NotificationCenter.default.post(name: .spotifyLibraryUpdated, object: nil)
+        }
+
         let creds = try await credentials()
-        let uri = track.uri.isEmpty ? "spotify:track:\(track.id)" : track.uri
+        let uri = mutableTrack.uri.isEmpty ? "spotify:track:\(mutableTrack.id)" : mutableTrack.uri
         let op = liked ? Operation.addToLibrary : Operation.removeFromLibrary
         let pathfinderOK = (await queryPathfinder(operation: op, variables: ["uris": [uri]], creds: creds)) != nil
 
-        var restOK = false
         if !pathfinderOK {
-            restOK = await sendREST(
-                urlString: "https://api.spotify.com/v1/me/tracks?ids=\(track.id)",
+            let encodedURI = uri.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? uri
+            let restOK = await sendREST(
+                urlString: "https://api.spotify.com/v1/me/library?uris=\(encodedURI)",
                 method: liked ? "PUT" : "DELETE",
                 body: nil,
                 creds: creds
             )
-        }
-        guard pathfinderOK || restOK else {
-            throw SpotifySyncError.requestFailed("Spotify rejected the like update.")
-        }
-
-        try await SpotifyLibraryStore.shared.setTrackLiked(track, liked: liked)
-        await MainActor.run {
-            NotificationCenter.default.post(name: .spotifyLibraryUpdated, object: nil)
+            if !restOK {
+                Log.spotify.warning("Remote Spotify like sync rejected for uri=\(uri) liked=\(liked); kept local state.")
+            }
         }
     }
 
@@ -589,7 +600,11 @@ actor SpotifyLibraryService {
         guard let (_, response) = try? await URLSession.shared.data(for: request),
               let status = (response as? HTTPURLResponse)?.statusCode
         else { return false }
-        return (200...299).contains(status)
+        if !(200...299).contains(status) {
+            Log.spotify.warning("REST \(method) \(urlString) failed with status \(status)")
+            return false
+        }
+        return true
     }
 
     private func postREST(urlString: String, body: [String: Any], creds: Credentials) async -> [String: Any]? {
