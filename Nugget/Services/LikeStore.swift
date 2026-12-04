@@ -58,6 +58,9 @@ class LikeStore: ObservableObject {
             if SettingsStore.shared.librarySource == .spotify {
                 try await SpotifyLibraryService.shared.setTrackLiked(song: song, liked: target)
                 await refresh()
+                var afterRefresh = liked
+                afterRefresh[videoId] = target
+                liked = afterRefresh
             } else {
                 if target {
                     try await SyncBridge.mutations.likeSong(videoId: videoId)
@@ -74,9 +77,6 @@ class LikeStore: ObservableObject {
                 Task { await LastFMIntegration.shared.handleLove(artist: artist, track: track, love: target) }
             }
         } catch {
-            var reverted = liked
-            reverted[videoId] = !target
-            liked = reverted
             Log.sync.error("toggleLike failed for videoId=\(videoId) target=\(target) error: \(error) (\(error.localizedDescription))")
         }
     }
