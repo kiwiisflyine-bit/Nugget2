@@ -60,6 +60,10 @@ actor CanvasSpotifyToken {
         return await clientToken(clientId: clientId)
     }
 
+    func spT() async -> String? {
+        await sessionInfo()?.deviceId
+    }
+
     func clientToken(clientId: String) async -> String? {
         if let cached = cachedClientToken, cachedClientId == clientId,
            clientTokenExpiresAt.timeIntervalSinceNow > Self.refreshLeeway {
