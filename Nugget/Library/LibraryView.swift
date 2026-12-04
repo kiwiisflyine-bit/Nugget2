@@ -104,11 +104,11 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack(path: $router.libraryPath) {
             mainContent
-        }
-        .toolbar(.hidden, for: .navigationBar)
-        .detailRouteDestinations()
-        .overlay(alignment: .bottomTrailing) {
-            createPlaylistFAB
+                .toolbar(.hidden, for: .navigationBar)
+                .detailRouteDestinations()
+                .overlay(alignment: .bottomTrailing) {
+                    createPlaylistFAB
+                }
         }
         .overlay {
             createPlaylistOverlay
