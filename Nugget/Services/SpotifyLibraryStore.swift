@@ -107,13 +107,11 @@ actor SpotifyLibraryStore {
     }
 
     func findTrack(byYouTubeVideoId videoId: String) async throws -> SpotifyTrackEntity? {
-        try await db.read { db in
-            try SpotifyTrackEntity.fetchOne(
-                db,
-                sql: "SELECT * FROM spotify_track WHERE youtube_video_id = ? LIMIT 1",
-                arguments: [videoId]
-            )
-        }
+        try await db.fetchOne(
+            SpotifyTrackEntity.self,
+            sql: "SELECT * FROM spotify_track WHERE youtube_video_id = ? LIMIT 1",
+            arguments: [videoId]
+        )
     }
 
     func fetchLikedIdMap() async throws -> [String: Bool] {
@@ -389,6 +387,36 @@ actor SpotifyLibraryStore {
                 arguments: [trackId]
             )
         }
+    }
+
+    func searchLocal(query: String) async throws -> (
+        tracks: [SpotifyTrackEntity],
+        albums: [SpotifyAlbumEntity],
+        artists: [SpotifyArtistEntity],
+        playlists: [SpotifyPlaylistEntity]
+    ) {
+        let pattern = "%\(query)%"
+        async let tracks = db.fetchAll(
+            SpotifyTrackEntity.self,
+            sql: "SELECT * FROM spotify_track WHERE title LIKE ? OR artist_name LIKE ? ORDER BY play_count DESC, updated_at DESC LIMIT 40",
+            arguments: [pattern, pattern]
+        )
+        async let albums = db.fetchAll(
+            SpotifyAlbumEntity.self,
+            sql: "SELECT * FROM spotify_album WHERE title LIKE ? OR artist_name LIKE ? LIMIT 20",
+            arguments: [pattern, pattern]
+        )
+        async let artists = db.fetchAll(
+            SpotifyArtistEntity.self,
+            sql: "SELECT * FROM spotify_artist WHERE name LIKE ? LIMIT 20",
+            arguments: [pattern]
+        )
+        async let playlists = db.fetchAll(
+            SpotifyPlaylistEntity.self,
+            sql: "SELECT * FROM spotify_playlist WHERE name LIKE ? LIMIT 20",
+            arguments: [pattern]
+        )
+        return try await (tracks, albums, artists, playlists)
     }
 
     func clearAll() async {
