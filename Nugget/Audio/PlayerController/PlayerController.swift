@@ -305,7 +305,7 @@ extension PlayerController {
             stop()
             return
         }
-        if isNewSong {
+        if prevVideoId != nil {
             await PlaybackStateService.shared.stopTracking()
         }
         if let videoId { await PlaybackStateService.shared.startTracking(videoId: videoId) }
@@ -372,6 +372,7 @@ extension PlayerController {
         }
         playState.send(paused ? .paused : .playing)
         NowPlaying.shared.isPlaying = !paused
+        Task { await PlaybackStateService.shared.setPaused(paused) }
         if !paused { assertAudioSession() }
         updateNowPlayingProgress(force: true)
     }
