@@ -365,7 +365,9 @@ actor SpotifyLibraryStore {
                     arguments: [videoId]
                 )
             }
-            guard var track = row else { return false }
+            guard var track = row else {
+                return false
+            }
             track.lastPlayedAt = Date()
             track.playCount += 1
             try track.save(db)
