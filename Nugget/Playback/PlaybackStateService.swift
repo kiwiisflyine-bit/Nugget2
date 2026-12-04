@@ -151,6 +151,15 @@ actor PlaybackStateService {
                 Log.playbackState.debug("Total play time incremented (+\(banked)ms)")
             }
 
+            if SettingsStore.shared.librarySource == .spotify {
+                try? await SpotifyLibraryStore.shared.recordPlay(videoId: videoId)
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .spotifyLibraryUpdated, object: nil)
+                }
+                Log.playbackState.debug("Recorded play in Spotify local history for videoId=\(videoId)")
+                return
+            }
+
             let trackingUrl = await getCachedTrackingUrl(videoId: videoId)
             if let trackingUrl {
                 Log.playbackState.debug("Sending playback to YTM for tracking")

@@ -416,7 +416,7 @@ actor CanvasQueryHashes {
     }
 
     private func cacheAllHashes(in script: String) {
-        let pattern = #"["'](\w+)["']\s*,\s*["']query["']\s*,\s*["']([0-9a-f]{64})["']"#
+        let pattern = #"["'](\w+)["']\s*,\s*["'](?:query|mutation)["']\s*,\s*["']([0-9a-f]{64})["']"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
         let now = Date()
         for match in regex.matches(in: script, range: NSRange(script.startIndex..., in: script)) {

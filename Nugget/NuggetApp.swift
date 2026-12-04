@@ -7,6 +7,7 @@
 
 import Nuke
 import SwiftUI
+import UIKit
 
 @main
 struct NuggetApp: App {
@@ -18,9 +19,26 @@ struct NuggetApp: App {
         Log.wireSwiftyTube()
         PlayerController.registerRemoteControlSupport()
         observePlaybackSettings()
+        observeForegroundSync()
         Task { await InnerTubeClient.nuggetShared.syncNuggetLocale() }
         Task { @MainActor in DiscordIntegration.shared.start() }
         Task { @MainActor in LastFMIntegration.shared.start() }
+    }
+
+    private func observeForegroundSync() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task {
+                if SettingsStore.shared.librarySource == .spotify {
+                    await SpotifyLibraryService.shared.syncIfStale()
+                } else {
+                    await SyncBridge.checkAndSyncIfStale()
+                }
+            }
+        }
     }
 
     /// Re-applies mpv playback settings whenever the user changes the

@@ -95,11 +95,26 @@ enum YTItemRouter {
         case .episode(let e):
             playSong(e.toSongItem())
         case .album(let a):
-            appendRoute(.album(browseId: a.browseId))
+            if a.browseId.hasPrefix("spotify:album:") {
+                let id = String(a.browseId.dropFirst("spotify:album:".count))
+                appendRoute(.spotifyAlbum(albumId: id))
+            } else {
+                appendRoute(.album(browseId: a.browseId))
+            }
         case .artist(let a):
-            appendRoute(.artist(browseId: a.browseId))
+            if a.browseId.hasPrefix("spotify:artist:") {
+                let id = String(a.browseId.dropFirst("spotify:artist:".count))
+                appendRoute(.spotifyArtist(artistId: id))
+            } else {
+                appendRoute(.artist(browseId: a.browseId))
+            }
         case .playlist(let p):
-            appendRoute(.playlist(playlistId: p.id))
+            if p.id.hasPrefix("spotify:playlist:") {
+                let id = String(p.id.dropFirst("spotify:playlist:".count))
+                appendRoute(.spotifyPlaylist(playlistId: id))
+            } else {
+                appendRoute(.playlist(playlistId: p.id))
+            }
         case .podcast(let p):
             appendRoute(.podcast(browseId: p.browseId))
         }

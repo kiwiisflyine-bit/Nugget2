@@ -136,7 +136,7 @@ struct LibraryView: View {
             .toolbar(.hidden, for: .navigationBar)
             .detailRouteDestinations()
             .overlay(alignment: .bottomTrailing) {
-                if !isSpotifySource {
+                if !isSpotifySource || isSpotifyLoggedIn {
                     Button(action: { showCreateDialog = true }, label: {
                         Image(systemName: "plus")
                             .font(.title2.weight(.semibold))
@@ -711,26 +711,34 @@ struct CreatePlaylistDialog: View {
                 .padding(.bottom, 20)
 
             // Sync toggle
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Sync playlist")
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                    Text("Syncs with your YouTube Music account. This cannot be changed later.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .lineLimit(2)
+            if settings.librarySource == .youtube {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sync playlist")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                        Text("Syncs with your YouTube Music account. This cannot be changed later.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(2)
+                    }
+
+                    Spacer(minLength: 12)
+
+                    Toggle("", isOn: $syncWithYouTube)
+                        .labelsHidden()
+                        .tint(settings.accentColor)
                 }
-
-                Spacer(minLength: 12)
-
-                Toggle("", isOn: $syncWithYouTube)
-                    .labelsHidden()
-                    .tint(settings.accentColor)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 20)
+            } else {
+                Text("Creates a playlist directly in your Spotify account.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 20)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 20)
 
             if let error {
                 HStack(spacing: 8) {
@@ -812,7 +820,9 @@ struct CreatePlaylistDialog: View {
 
     private func createPlaylist() async throws {
         let title = name.trimmingCharacters(in: .whitespaces)
-        if syncWithYouTube {
+        if settings.librarySource == .spotify {
+            _ = try await SpotifyLibraryService.shared.createPlaylist(title: title)
+        } else if syncWithYouTube {
             _ = try await SyncBridge.mutations.createPlaylist(title: title)
         } else {
             let id = UUID().uuidString

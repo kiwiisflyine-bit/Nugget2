@@ -23,6 +23,8 @@ struct SpotifyTrackEntity: Codable, Hashable, FetchableRecord, PersistableRecord
     var likedPosition: Int?
     var youtubeVideoId: String?
     var updatedAt: Date
+    var lastPlayedAt: Date? = nil
+    var playCount: Int = 0
 
     static let databaseTableName = "spotify_track"
 
@@ -40,6 +42,8 @@ struct SpotifyTrackEntity: Codable, Hashable, FetchableRecord, PersistableRecord
         case likedPosition = "liked_position"
         case youtubeVideoId = "youtube_video_id"
         case updatedAt = "updated_at"
+        case lastPlayedAt = "last_played_at"
+        case playCount = "play_count"
     }
 }
 

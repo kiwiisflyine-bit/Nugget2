@@ -328,7 +328,19 @@ final class SettingsStore {
     // MARK: - Sync
 
     var librarySource: LibrarySource {
-        didSet { Self.defaults.set(librarySource.rawValue, forKey: Keys.librarySource) }
+        didSet {
+            Self.defaults.set(librarySource.rawValue, forKey: Keys.librarySource)
+            if oldValue != librarySource {
+                Task { @MainActor in
+                    await LikeStore.shared.refresh()
+                    if librarySource == .spotify {
+                        await SpotifyLibraryService.shared.syncIfStale()
+                    } else {
+                        await SyncBridge.checkAndSyncIfStale()
+                    }
+                }
+            }
+        }
     }
 
     var syncArtists: Bool {

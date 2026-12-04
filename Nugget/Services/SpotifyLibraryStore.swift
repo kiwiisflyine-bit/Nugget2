@@ -106,6 +106,58 @@ actor SpotifyLibraryStore {
         try await db.fetchOne(SpotifyTrackEntity.self, key: id)
     }
 
+    func findTrack(byYouTubeVideoId videoId: String) async throws -> SpotifyTrackEntity? {
+        try await db.fetchOne(
+            SpotifyTrackEntity.self,
+            sql: "SELECT * FROM spotify_track WHERE youtube_video_id = ? LIMIT 1",
+            arguments: [videoId]
+        )
+    }
+
+    func fetchLikedIdMap() async throws -> [String: Bool] {
+        let rows = try await db.read { db in
+            try SpotifyTrackEntity.filter(Column("liked") == true).fetchAll(db)
+        }
+        var map: [String: Bool] = [:]
+        for row in rows {
+            map[row.syntheticVideoId] = true
+            if let ytId = row.youtubeVideoId, !ytId.isEmpty {
+                map[ytId] = true
+            }
+        }
+        return map
+    }
+
+    func fetchRecentPlayedTracks(limit: Int = 12) async throws -> [SpotifyTrackEntity] {
+        try await db.fetchAll(
+            SpotifyTrackEntity.self,
+            sql: "SELECT * FROM spotify_track WHERE last_played_at IS NOT NULL ORDER BY last_played_at DESC LIMIT ?",
+            arguments: [limit]
+        )
+    }
+
+    func fetchMostPlayedTracks(limit: Int = 20) async throws -> [SpotifyTrackEntity] {
+        try await db.fetchAll(
+            SpotifyTrackEntity.self,
+            sql: "SELECT * FROM spotify_track WHERE play_count > 0 ORDER BY play_count DESC, last_played_at DESC LIMIT ?",
+            arguments: [limit]
+        )
+    }
+
+    func fetchForgottenLikedTracks(days: Int = 45, limit: Int = 12) async throws -> [SpotifyTrackEntity] {
+        let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
+        return try await db.fetchAll(
+            SpotifyTrackEntity.self,
+            sql: """
+                SELECT * FROM spotify_track
+                WHERE liked = 1 AND (last_played_at IS NULL OR last_played_at < ?)
+                ORDER BY play_count ASC, liked_position DESC
+                LIMIT ?
+                """,
+            arguments: [cutoff, limit]
+        )
+    }
+
     func fetchPlaylistTrackCounts() async throws -> [String: Int] {
         try await db.read { db in
             let rows = try Row.fetchAll(
@@ -185,6 +237,8 @@ actor SpotifyLibraryStore {
                 merged.liked = true
                 merged.likedPosition = index
                 merged.youtubeVideoId = existing?.youtubeVideoId ?? incoming.youtubeVideoId
+                merged.lastPlayedAt = existing?.lastPlayedAt
+                merged.playCount = existing?.playCount ?? 0
                 try merged.save(db)
             }
         }
@@ -202,6 +256,8 @@ actor SpotifyLibraryStore {
                 merged.liked = existing?.liked ?? incoming.liked
                 merged.likedPosition = existing?.likedPosition
                 merged.youtubeVideoId = existing?.youtubeVideoId ?? incoming.youtubeVideoId
+                merged.lastPlayedAt = existing?.lastPlayedAt
+                merged.playCount = existing?.playCount ?? 0
                 try merged.save(db)
 
                 let map = SpotifyPlaylistTrackMap(playlistId: playlistId, trackId: incoming.id, position: index)
@@ -222,11 +278,96 @@ actor SpotifyLibraryStore {
                 merged.liked = existing?.liked ?? incoming.liked
                 merged.likedPosition = existing?.likedPosition
                 merged.youtubeVideoId = existing?.youtubeVideoId ?? incoming.youtubeVideoId
+                merged.lastPlayedAt = existing?.lastPlayedAt
+                merged.playCount = existing?.playCount ?? 0
                 try merged.save(db)
 
                 let map = SpotifyAlbumTrackMap(albumId: albumId, trackId: incoming.id, position: index)
                 try map.insert(db, onConflict: .replace)
             }
+        }
+    }
+
+    func upsertTracks(_ tracks: [SpotifyTrackEntity]) async throws {
+        guard !tracks.isEmpty else { return }
+        try await db.write { db in
+            for incoming in tracks {
+                let existing = try SpotifyTrackEntity.fetchOne(db, key: incoming.id)
+                var merged = incoming
+                merged.liked = existing?.liked ?? incoming.liked
+                merged.likedPosition = existing?.likedPosition ?? incoming.likedPosition
+                merged.youtubeVideoId = existing?.youtubeVideoId ?? incoming.youtubeVideoId
+                merged.lastPlayedAt = existing?.lastPlayedAt ?? incoming.lastPlayedAt
+                merged.playCount = max(existing?.playCount ?? 0, incoming.playCount)
+                try merged.save(db)
+            }
+        }
+    }
+
+    func setTrackLiked(_ track: SpotifyTrackEntity, liked: Bool) async throws {
+        try await db.write { db in
+            let existing = try SpotifyTrackEntity.fetchOne(db, key: track.id)
+            var merged = existing ?? track
+            merged.liked = liked
+            if liked {
+                let minPos = try Int.fetchOne(db, sql: "SELECT MIN(liked_position) FROM spotify_track WHERE liked = 1") ?? 0
+                merged.likedPosition = minPos - 1
+            } else {
+                merged.likedPosition = nil
+            }
+            merged.youtubeVideoId = merged.youtubeVideoId ?? track.youtubeVideoId
+            merged.updatedAt = Date()
+            try merged.save(db)
+        }
+    }
+
+    func upsertPlaylist(_ playlist: SpotifyPlaylistEntity) async throws {
+        try await db.write { db in
+            try playlist.save(db)
+        }
+    }
+
+    func addTrackToLocalPlaylist(playlistId: String, track: SpotifyTrackEntity) async throws {
+        try await db.write { db in
+            let existing = try SpotifyTrackEntity.fetchOne(db, key: track.id)
+            var merged = existing ?? track
+            merged.youtubeVideoId = merged.youtubeVideoId ?? track.youtubeVideoId
+            merged.updatedAt = Date()
+            try merged.save(db)
+
+            let maxPos = try Int.fetchOne(
+                db,
+                sql: "SELECT COALESCE(MAX(position), -1) FROM spotify_playlist_track WHERE playlist_id = ?",
+                arguments: [playlistId]
+            ) ?? -1
+            let map = SpotifyPlaylistTrackMap(playlistId: playlistId, trackId: merged.id, position: maxPos + 1)
+            try map.insert(db, onConflict: .replace)
+
+            if var playlist = try SpotifyPlaylistEntity.fetchOne(db, key: playlistId) {
+                playlist.remoteSongCount = (playlist.remoteSongCount ?? 0) + 1
+                playlist.updatedAt = Date()
+                try playlist.save(db)
+            }
+        }
+    }
+
+    func recordPlay(videoId: String) async throws {
+        try await db.write { db in
+            let spotifyId = SpotifyTrackEntity.spotifyTrackId(fromSynthetic: videoId)
+            let row: SpotifyTrackEntity?
+            if let spotifyId {
+                row = try SpotifyTrackEntity.fetchOne(db, key: spotifyId)
+            } else {
+                row = try SpotifyTrackEntity.fetchOne(
+                    db,
+                    sql: "SELECT * FROM spotify_track WHERE youtube_video_id = ? LIMIT 1",
+                    arguments: [videoId]
+                )
+            }
+            guard var track = row else { return }
+            track.lastPlayedAt = Date()
+            track.playCount += 1
+            try track.save(db)
         }
     }
 

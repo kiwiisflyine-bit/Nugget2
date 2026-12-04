@@ -61,7 +61,7 @@ struct YouTubeGridItemView: View {
         }
         .buttonStyle(.plain)
         .task {
-            guard let vid = videoId else { return }
+            guard let vid = videoId, !SpotifyTrackMatcher.isSyntheticId(vid) else { return }
             let known: Int
             switch item {
             case .song(let s): known = s.duration

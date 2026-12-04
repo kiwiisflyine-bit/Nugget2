@@ -137,6 +137,11 @@ struct SimilarSongsView: View {
 
     private func load() async {
         defer { isLoading = false }
+        if SettingsStore.shared.librarySource == .spotify, SpotifyAccountStore.shared.isLoggedIn {
+            let similar = await SpotifyRadioService.shared.fetchSimilarTracks(for: song, limit: 25)
+            songs = similar.filter { $0.videoId != song.videoId }
+            return
+        }
         guard let radio = try? await PersonalizationService.shared.fetchRadio(
             videoId: song.videoId,
             options: RadioOptions(style: .similar, limit: 25, allowExplicit: true)

@@ -301,10 +301,19 @@ struct SongMenuSheet: View {
         isResolvingArtist = true
         Task {
             defer { isResolvingArtist = false }
+            let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if SettingsStore.shared.librarySource == .spotify, SpotifyAccountStore.shared.isLoggedIn {
+                let catalog = await SpotifyLibraryService.shared.searchCatalog(query: name, limit: 5)
+                if let artist = catalog.artists.first(where: {
+                    $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wanted
+                }) ?? catalog.artists.first {
+                    navigate(.spotifyArtist(artistId: artist.id))
+                    return
+                }
+            }
             var browseId: String?
             do {
                 let json = try await SearchService.shared.search(query: name)
-                let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 browseId = SearchParser.parseSearchResults(from: json)
                     .flatMap(\.items)
                     .compactMap { item -> (String, String)? in

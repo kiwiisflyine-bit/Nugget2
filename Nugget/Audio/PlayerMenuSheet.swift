@@ -340,12 +340,22 @@ struct AddSongToPlaylistSheet: View {
     let song: SongItem
     @Environment(\.dismiss) private var dismiss
 
-    @State private var playlists: [PlaylistEntity] = []
+    private struct TargetPlaylist: Identifiable, Hashable {
+        let id: String
+        let name: String
+        let count: Int?
+    }
+
+    @State private var playlists: [TargetPlaylist] = []
     @State private var isLoading = true
     @State private var addedTo: Set<String> = []
     @State private var showNewPlaylistAlert = false
     @State private var newPlaylistTitle = ""
     @State private var isCreating = false
+
+    private var isSpotifyMode: Bool {
+        SettingsStore.shared.librarySource == .spotify
+    }
 
     var body: some View {
         NavigationStack {
@@ -368,7 +378,7 @@ struct AddSongToPlaylistSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.name)
                                         .foregroundStyle(.primary)
-                                    if let count = playlist.remoteSongCount {
+                                    if let count = playlist.count {
                                         Text("\(count) songs")
                                             .font(.footnote)
                                             .foregroundStyle(.secondary)
@@ -384,7 +394,7 @@ struct AddSongToPlaylistSheet: View {
                     }
                 }
             }
-            .navigationTitle("Add to Playlist")
+            .navigationTitle(isSpotifyMode ? "Add to Spotify Playlist" : "Add to Playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -416,15 +426,25 @@ struct AddSongToPlaylistSheet: View {
     }
 
     private func loadPlaylists() async {
-        playlists = (try? await DatabaseService.shared.fetchPlaylists(limit: 100)) ?? []
+        if isSpotifyMode {
+            let spotify = (try? await SpotifyLibraryStore.shared.fetchPlaylists(limit: 100)) ?? []
+            playlists = spotify.map { TargetPlaylist(id: $0.id, name: $0.name, count: $0.remoteSongCount) }
+        } else {
+            let yt = (try? await DatabaseService.shared.fetchPlaylists(limit: 100)) ?? []
+            playlists = yt.map { TargetPlaylist(id: $0.id, name: $0.name, count: $0.remoteSongCount) }
+        }
         isLoading = false
     }
 
-    private func addTo(_ playlist: PlaylistEntity) {
+    private func addTo(_ playlist: TargetPlaylist) {
         guard !addedTo.contains(playlist.id) else { return }
         Task {
             do {
-                try await SyncBridge.mutations.addToPlaylist(playlistId: playlist.id, songId: song.videoId)
+                if isSpotifyMode {
+                    try await SpotifyLibraryService.shared.addTrackToPlaylist(playlistId: playlist.id, song: song)
+                } else {
+                    try await SyncBridge.mutations.addToPlaylist(playlistId: playlist.id, songId: song.videoId)
+                }
                 addedTo.insert(playlist.id)
             } catch {
                 addedTo.remove(playlist.id)
@@ -438,8 +458,14 @@ struct AddSongToPlaylistSheet: View {
         isCreating = true
         defer { isCreating = false }
         do {
-            let playlistId = try await SyncBridge.mutations.createPlaylist(title: title)
-            try await SyncBridge.mutations.addToPlaylist(playlistId: playlistId, songId: song.videoId)
+            let playlistId: String
+            if isSpotifyMode {
+                playlistId = try await SpotifyLibraryService.shared.createPlaylist(title: title)
+                try await SpotifyLibraryService.shared.addTrackToPlaylist(playlistId: playlistId, song: song)
+            } else {
+                playlistId = try await SyncBridge.mutations.createPlaylist(title: title)
+                try await SyncBridge.mutations.addToPlaylist(playlistId: playlistId, songId: song.videoId)
+            }
             await loadPlaylists()
             addedTo.insert(playlistId)
         } catch {
@@ -559,6 +585,10 @@ struct SongDetailsView: View {
     // MARK: Helpers
 
     private func loadMetadata() async {
+        if SpotifyTrackMatcher.isSyntheticId(song.videoId) {
+            viewCountText = "Spotify track (matches YouTube on play)"
+            return
+        }
         if song.duration <= 0 {
             if let duration = await InnerTubeClient.nuggetShared.resolveDuration(videoId: song.videoId) {
                 resolvedDuration = duration

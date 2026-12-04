@@ -40,6 +40,9 @@ final class HomeViewModel {
         if let observer = cleanup.notificationObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let spotifyObserver = cleanup.spotifyObserver {
+            NotificationCenter.default.removeObserver(spotifyObserver)
+        }
         cleanup.chipTask?.cancel()
     }
 
@@ -55,11 +58,25 @@ final class HomeViewModel {
         ) { [weak self] _ in
             self?.refreshLocalSections()
         }
+        cleanup.spotifyObserver = NotificationCenter.default.addObserver(
+            forName: .spotifyLibraryUpdated,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            if SettingsStore.shared.librarySource == .spotify {
+                self?.refreshLocalSections()
+            }
+        }
     }
 
     private nonisolated func refreshLocalSections() {
         Task { @MainActor [weak self] in
             guard let self else { return }
+            if SettingsStore.shared.librarySource == .spotify {
+                self.cachedLocalSections = await SpotifyHomeService.shared.buildLocalSections()
+                self.mergeSections()
+                return
+            }
             let settings = SettingsStore.shared
             async let qp: HomeSection = settings.showQuickPicks
                 ? await personalization.buildQuickPicks(limit: settings.topListsLength)
@@ -104,6 +121,15 @@ final class HomeViewModel {
         Task { await load() }
     }
 
+    func handleSourceChange() async {
+        selectedChip = nil
+        previousHomePage = nil
+        homePage = nil
+        cachedLocalSections = []
+        cachedPhase2Sections = []
+        await load()
+    }
+
     func refresh() async {
         guard !isRefreshing else { return }
         isRefreshing = true
@@ -141,6 +167,11 @@ final class HomeViewModel {
         isLoading = true
         error = nil
 
+        if SettingsStore.shared.librarySource == .spotify {
+            await loadSpotifyHome(generation: generation)
+            return
+        }
+
         async let localTask: Void = storeLocalSections()
         _ = await localTask
         guard generation == loadGeneration else { return }
@@ -161,6 +192,35 @@ final class HomeViewModel {
         await phase2Work
 
         guard generation == loadGeneration else { return }
+        mergeSections()
+        isLoading = false
+    }
+
+    private func loadSpotifyHome(generation: Int) async {
+        guard SpotifyAccountStore.shared.isLoggedIn else {
+            homePage = nil
+            cachedLocalSections = []
+            cachedPhase2Sections = []
+            homeSections = []
+            isLoading = false
+            return
+        }
+
+        cachedLocalSections = await SpotifyHomeService.shared.buildLocalSections()
+        guard generation == loadGeneration else { return }
+        if !cachedLocalSections.isEmpty {
+            mergeSections()
+            isLoading = false
+        }
+
+        await SpotifyLibraryService.shared.syncIfStale()
+        guard generation == loadGeneration else { return }
+
+        cachedLocalSections = await SpotifyHomeService.shared.buildLocalSections()
+        let remote = await SpotifyHomeService.shared.fetchRemoteHome(facet: selectedChip?.params)
+        guard generation == loadGeneration else { return }
+        homePage = remote.page
+        cachedPhase2Sections = remote.phase2
         mergeSections()
         isLoading = false
     }
@@ -269,6 +329,14 @@ final class HomeViewModel {
         selectedChip = chip
         let generation = loadGeneration
         cleanup.chipTask = Task {
+            if SettingsStore.shared.librarySource == .spotify {
+                let remote = await SpotifyHomeService.shared.fetchRemoteHome(facet: chip?.params)
+                guard !Task.isCancelled, generation == loadGeneration else { return }
+                homePage?.sections = remote.page.sections
+                homePage?.continuation = nil
+                mergeSections()
+                return
+            }
             do {
                 let json = try await InnerTubeClient.nuggetShared.browse(
                     browseId: "FEmusic_home",
@@ -420,4 +488,5 @@ final class HomeViewModel {
 private final class HomeViewModelCleanup: @unchecked Sendable {
     var chipTask: Task<Void, Never>?
     var notificationObserver: NSObjectProtocol?
+    var spotifyObserver: NSObjectProtocol?
 }

@@ -14,8 +14,17 @@ class LikeStore: ObservableObject {
     static let shared = LikeStore()
 
     @Published private(set) var liked: [String: Bool] = [:]
+    private var spotifyObserver: NSObjectProtocol?
 
     private init() {
+        spotifyObserver = NotificationCenter.default.addObserver(
+            forName: .spotifyLibraryUpdated,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard SettingsStore.shared.librarySource == .spotify else { return }
+            Task { await self?.refresh() }
+        }
         Task { await refresh() }
     }
 
@@ -24,6 +33,11 @@ class LikeStore: ObservableObject {
     }
 
     func refresh() async {
+        if SettingsStore.shared.librarySource == .spotify {
+            let map = (try? await SpotifyLibraryStore.shared.fetchLikedIdMap()) ?? [:]
+            liked = map
+            return
+        }
         let songs = (try? await DatabaseService.shared.fetchAllLikedSongs()) ?? []
         var dict: [String: Bool] = [:]
         for song in songs where song.liked {
@@ -41,13 +55,18 @@ class LikeStore: ObservableObject {
         liked = updated
 
         do {
-            if target {
-                try await SyncBridge.mutations.likeSong(videoId: videoId)
-                if SettingsStore.shared.autoDownloadOnLike {
-                    await DownloadManager.shared.download(song: song)
-                }
+            if SettingsStore.shared.librarySource == .spotify {
+                try await SpotifyLibraryService.shared.setTrackLiked(song: song, liked: target)
+                await refresh()
             } else {
-                try await SyncBridge.mutations.unlikeSong(videoId: videoId)
+                if target {
+                    try await SyncBridge.mutations.likeSong(videoId: videoId)
+                } else {
+                    try await SyncBridge.mutations.unlikeSong(videoId: videoId)
+                }
+            }
+            if target, SettingsStore.shared.autoDownloadOnLike {
+                await DownloadManager.shared.download(song: song)
             }
             let artist = song.artists.map(\.name).joined(separator: ", ")
             let track = song.title

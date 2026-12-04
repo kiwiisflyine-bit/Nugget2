@@ -358,4 +358,20 @@ enum DatabaseMigrations {
             }
         }
     }
+
+    static let v11: (Database) throws -> Void = logged("v11") { db in
+        if try db.tableExists("spotify_track") {
+            let existing = try db.columns(in: "spotify_track").map(\.name)
+            if !existing.contains("last_played_at") {
+                try db.alter(table: "spotify_track") { t in
+                    t.add(column: "last_played_at", .datetime)
+                }
+            }
+            if !existing.contains("play_count") {
+                try db.alter(table: "spotify_track") { t in
+                    t.add(column: "play_count", .integer).notNull().defaults(to: 0)
+                }
+            }
+        }
+    }
 }
