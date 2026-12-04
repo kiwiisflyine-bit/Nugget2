@@ -107,11 +107,11 @@ actor SpotifyLibraryStore {
     }
 
     func findTrack(byYouTubeVideoId videoId: String) async throws -> SpotifyTrackEntity? {
-        try await db.fetchOne(
-            SpotifyTrackEntity.self,
-            sql: "SELECT * FROM spotify_track WHERE youtube_video_id = ? LIMIT 1",
-            arguments: [videoId]
-        )
+        try await db.read { db in
+            try SpotifyTrackEntity
+                .filter(Column("youtube_video_id") == videoId)
+                .fetchOne(db)
+        }
     }
 
     func fetchLikedIdMap() async throws -> [String: Bool] {
