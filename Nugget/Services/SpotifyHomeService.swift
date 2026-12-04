@@ -138,6 +138,21 @@ actor SpotifyHomeService {
         var phase2: [HomeSection] = []
 
         let userPlaylists = await playlists
+        if let discoverWeekly = userPlaylists.first(where: {
+            $0.name.localizedCaseInsensitiveContains("discover weekly")
+        }) {
+            let dwItem = YTItem.playlist(PlaylistItem(
+                id: "spotify:playlist:\(discoverWeekly.id)",
+                title: discoverWeekly.name,
+                author: discoverWeekly.ownerName,
+                thumbnailUrl: discoverWeekly.thumbnailUrl,
+                songCount: discoverWeekly.remoteSongCount
+            ))
+            serverSections.insert(
+                HomePage.Section(title: "Discover Weekly", items: [dwItem]),
+                at: 0
+            )
+        }
         if !userPlaylists.isEmpty {
             phase2.append(.accountPlaylists(items: userPlaylists.map {
                 .playlist(PlaylistItem(
