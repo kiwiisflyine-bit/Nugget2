@@ -60,13 +60,15 @@ enum RequestBuilder: Sendable {
         trackingUrl: String,
         client: YouTubeClient,
         auth: AuthState,
-        playlistId: String? = nil
+        playlistId: String? = nil,
+        cpn: String? = nil,
+        extraQueryItems: [URLQueryItem] = []
     ) -> URLRequest? {
         guard var components = URLComponents(string: trackingUrl) else { return nil }
 
         var queryItems = components.queryItems ?? []
         queryItems.append(URLQueryItem(name: "c", value: client.clientName))
-        queryItems.append(URLQueryItem(name: "cpn", value: Self.randomCpn()))
+        queryItems.append(URLQueryItem(name: "cpn", value: cpn ?? Self.randomCpn()))
         queryItems.append(URLQueryItem(name: "ver", value: "2"))
         if let playlistId {
             queryItems.append(URLQueryItem(name: "list", value: playlistId))
@@ -74,6 +76,9 @@ enum RequestBuilder: Sendable {
                 name: "referrer",
                 value: "\(config.service.origin)/playlist?list=\(playlistId)"
             ))
+        }
+        if !extraQueryItems.isEmpty {
+            queryItems.append(contentsOf: extraQueryItems)
         }
         components.queryItems = queryItems
 
@@ -116,7 +121,7 @@ enum RequestBuilder: Sendable {
 
     private static let cpnChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
 
-    private static func randomCpn() -> String {
+    static func randomCpn() -> String {
         (0 ..< 16).map { _ in cpnChars.randomElement()! }.map(String.init).joined()
     }
 }
