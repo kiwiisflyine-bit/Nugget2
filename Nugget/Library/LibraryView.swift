@@ -102,136 +102,164 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        @Bindable var settings = settings
         NavigationStack(path: $router.libraryPath) {
-            VStack(spacing: 0) {
-                TabHeaderView(
-                    title: "Library",
-                    accountIsLoggedIn: headerIsLoggedIn,
-                    accountImageUrl: headerImageUrl,
-                    onHistory: { router.libraryPath.append(DetailRoute.history) },
-                    onAccount: { router.libraryPath.append(DetailRoute.settings) }
-                )
-
-                Picker("Library Source", selection: $settings.librarySource) {
-                    ForEach(LibrarySource.allCases) { source in
-                        Text(source.displayName).tag(source)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, DesignTokens.screenHPadding)
-                .padding(.bottom, 6)
-
-                Group {
-                    if isSpotifySource && !isSpotifyLoggedIn {
-                        spotifyDisconnectedView
-                    } else if isLoading {
-                        librarySkeleton
-                    } else {
-                        feedContent
-                    }
-                }
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
-            .toolbar(.hidden, for: .navigationBar)
-            .detailRouteDestinations()
-            .overlay(alignment: .bottomTrailing) {
-                if !isSpotifySource || isSpotifyLoggedIn {
-                    Button(action: { showCreateDialog = true }, label: {
-                        Image(systemName: "plus")
-                            .font(.title2.weight(.semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 56, height: 56)
-                            .background(Circle().fill(settings.accentColor))
-                            .shadow(color: .black.opacity(0.3), radius: 6, y: 3)
-                    })
-                    .accessibilityLabel("Create playlist")
-                    .padding(.trailing, 20)
-                    .padding(.bottom, 20)
-                }
-            }
-            .overlay {
-                if showCreateDialog {
-                    CreatePlaylistDialog(
-                        isPresented: $showCreateDialog,
-                        onCreated: { await loadContent() }
-                    )
-                    .transition(.scale(scale: 0.9).combined(with: .opacity))
-                }
-            }
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showCreateDialog)
-            .sheet(isPresented: $showSpotifyLogin) {
-                SpotifyAuthWebView { success in
-                    refreshSpotifyAuthState()
-                    if success {
-                        Task {
-                            try? await SpotifyLibraryService.shared.forceFullSync()
-                            await loadContent()
-                        }
-                    }
-                }
-            }
-            .onChange(of: showSpotifyLogin) { _, isPresented in
-                if !isPresented {
-                    refreshSpotifyAuthState()
-                }
-            }
-            .onChange(of: settings.librarySource) { _, newSource in
-                if newSource == .spotify, selectedFilter == .podcasts {
-                    selectedFilter = nil
-                }
-                Task {
-                    refreshSpotifyAuthState()
-                    await loadContent()
-                    await syncActiveSource(force: false)
-                    await loadContent()
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .spotifyLibraryUpdated)) { _ in
-                Task { await loadContent() }
-            }
-            .task {
+            mainContent
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .detailRouteDestinations()
+        .overlay(alignment: .bottomTrailing) {
+            createPlaylistFAB
+        }
+        .overlay {
+            createPlaylistOverlay
+        }
+        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showCreateDialog)
+        .sheet(isPresented: $showSpotifyLogin) {
+            spotifyLoginSheet
+        }
+        .onChange(of: showSpotifyLogin) { _, isPresented in
+            if !isPresented {
                 refreshSpotifyAuthState()
-                await loadContent()
-                await accountState.restoreSession()
-                await accountState.fetchAccountInfo()
-                Task {
-                    await syncActiveSource(force: true)
-                    await loadContent()
+            }
+        }
+        .onChange(of: settings.librarySource) { _, newSource in
+            handleSourceChange(newSource)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .spotifyLibraryUpdated)) { _ in
+            Task { await loadContent() }
+        }
+        .task {
+            await handleInitialTask()
+        }
+        .task(id: isLoading) {
+            await preloadLibraryArtwork()
+        }
+        .refreshable {
+            await syncActiveSource(force: true)
+            await loadContent()
+        }
+        .destructiveConfirm(
+            "Delete Playlist",
+            isPresented: .init(
+                get: { playlistToDelete != nil },
+                set: { if !$0 { playlistToDelete = nil } }
+            ),
+            message: Text("Are you sure you want to delete \"\(playlistToDelete?.name ?? "")\"?"),
+            confirmTitle: "Delete"
+        ) {
+            if let p = playlistToDelete {
+                Task { await deletePlaylist(p) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        @Bindable var bindableSettings = settings
+        VStack(spacing: 0) {
+            TabHeaderView(
+                title: "Library",
+                accountIsLoggedIn: headerIsLoggedIn,
+                accountImageUrl: headerImageUrl,
+                onHistory: { router.libraryPath.append(DetailRoute.history) },
+                onAccount: { router.libraryPath.append(DetailRoute.settings) }
+            )
+
+            Picker("Library Source", selection: $bindableSettings.librarySource) {
+                ForEach(LibrarySource.allCases) { source in
+                    Text(source.displayName).tag(source)
                 }
             }
-            .task(id: isLoading) {
-                guard !isLoading else { return }
-                let urls: [URL]
-                if isSpotifySource {
-                    urls = (spotifyPlaylists.map(\.thumbnailUrl) + spotifyAlbums.map(\.thumbnailUrl) + spotifyArtists.map(\.thumbnailUrl))
-                        .compactMap { $0 }
-                        .compactMap(URL.init)
+            .pickerStyle(.segmented)
+            .padding(.horizontal, DesignTokens.screenHPadding)
+            .padding(.bottom, 6)
+
+            Group {
+                if isSpotifySource && !isSpotifyLoggedIn {
+                    spotifyDisconnectedView
+                } else if isLoading {
+                    librarySkeleton
                 } else {
-                    urls = (playlists.map(\.thumbnailUrl) + albums.map(\.thumbnailUrl) + artists.map(\.thumbnailUrl) + podcasts.map(\.thumbnailUrl))
-                        .compactMap { $0 }
-                        .compactMap(URL.init)
-                }
-                await ImagePreloader.shared.preload(urls)
-            }
-            .refreshable {
-                await syncActiveSource(force: true)
-                await loadContent()
-            }
-            .destructiveConfirm(
-                "Delete Playlist",
-                isPresented: .init(
-                    get: { playlistToDelete != nil },
-                    set: { if !$0 { playlistToDelete = nil } }
-                ),
-                message: Text("Are you sure you want to delete \"\(playlistToDelete?.name ?? "")\"?"),
-                confirmTitle: "Delete"
-            ) {
-                if let p = playlistToDelete {
-                    Task { await deletePlaylist(p) }
+                    feedContent
                 }
             }
         }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder
+    private var createPlaylistFAB: some View {
+        if !isSpotifySource || isSpotifyLoggedIn {
+            Button(action: { showCreateDialog = true }, label: {
+                Image(systemName: "plus")
+                    .font(.title2.weight(.semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 56, height: 56)
+                    .background(Circle().fill(settings.accentColor))
+                    .shadow(color: .black.opacity(0.3), radius: 6, y: 3)
+            })
+            .accessibilityLabel("Create playlist")
+            .padding(.trailing, 20)
+            .padding(.bottom, 20)
+        }
+    }
+
+    @ViewBuilder
+    private var createPlaylistOverlay: some View {
+        if showCreateDialog {
+            CreatePlaylistDialog(
+                isPresented: $showCreateDialog,
+                onCreated: { await loadContent() }
+            )
+            .transition(.scale(scale: 0.9).combined(with: .opacity))
+        }
+    }
+
+    private var spotifyLoginSheet: some View {
+        SpotifyAuthWebView { success in
+            refreshSpotifyAuthState()
+            if success {
+                Task {
+                    try? await SpotifyLibraryService.shared.forceFullSync()
+                    await loadContent()
+                }
+            }
+        }
+    }
+
+    private func handleSourceChange(_ newSource: LibrarySource) {
+        if newSource == .spotify, selectedFilter == .podcasts {
+            selectedFilter = nil
+        }
+        Task {
+            refreshSpotifyAuthState()
+            await loadContent()
+            await syncActiveSource(force: false)
+            await loadContent()
+        }
+    }
+
+    private func handleInitialTask() async {
+        refreshSpotifyAuthState()
+        await loadContent()
+        await accountState.restoreSession()
+        await accountState.fetchAccountInfo()
+        Task {
+            await syncActiveSource(force: true)
+            await loadContent()
+        }
+    }
+
+    private func preloadLibraryArtwork() async {
+        guard !isLoading else { return }
+        let rawUrls: [String?] = isSpotifySource
+            ? spotifyPlaylists.map(\.thumbnailUrl) + spotifyAlbums.map(\.thumbnailUrl) + spotifyArtists.map(\.thumbnailUrl)
+            : playlists.map(\.thumbnailUrl) + albums.map(\.thumbnailUrl) + artists.map(\.thumbnailUrl) + podcasts.map(\.thumbnailUrl)
+        let urls: [URL] = rawUrls.compactMap { str in
+            guard let str else { return nil }
+            return URL(string: str)
+        }
+        await ImagePreloader.shared.preload(urls)
     }
 
     // MARK: - Filter Bar
@@ -756,7 +784,7 @@ struct CreatePlaylistDialog: View {
                 .padding(.bottom, 4)
 
             HStack(spacing: 12) {
-                                Button(action: { isPresented = false }, label: {
+                Button(action: { isPresented = false }, label: {
                     Text("Cancel")
                         .font(.body.weight(.medium))
                         .foregroundColor(.primary)
