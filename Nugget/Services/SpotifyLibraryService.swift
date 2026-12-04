@@ -96,21 +96,25 @@ actor SpotifyLibraryService {
 
         if settings.syncPlaylists || settings.syncAlbums || settings.syncArtists {
             let overview = try await fetchLibraryOverview(creds: creds)
-            playlists = settings.syncPlaylists ? overview.playlists : []
-            albums = settings.syncAlbums ? overview.albums : []
-            artists = settings.syncArtists ? overview.artists : []
-            try await SpotifyLibraryStore.shared.saveLibraryOverview(
-                playlists: playlists,
-                albums: albums,
-                artists: artists
-            )
+            if overview.succeeded {
+                playlists = settings.syncPlaylists ? overview.playlists : []
+                albums = settings.syncAlbums ? overview.albums : []
+                artists = settings.syncArtists ? overview.artists : []
+                try await SpotifyLibraryStore.shared.saveLibraryOverview(
+                    playlists: playlists,
+                    albums: albums,
+                    artists: artists
+                )
+            }
         }
 
         var likedCount = 0
         if settings.syncSongs {
-            let liked = try await fetchAllLikedTracks(creds: creds)
-            likedCount = liked.count
-            try await SpotifyLibraryStore.shared.saveLikedTracks(liked)
+            let likedResult = try await fetchAllLikedTracks(creds: creds)
+            likedCount = likedResult.tracks.count
+            if likedResult.succeeded {
+                try await SpotifyLibraryStore.shared.saveLikedTracks(likedResult.tracks)
+            }
         }
 
         lastSyncedAt = Date()
@@ -259,6 +263,11 @@ actor SpotifyLibraryService {
     ) {
         guard let creds = try? await credentials() else { return ([], [], [], []) }
 
+        var songs: [SpotifyTrackEntity] = []
+        var albums: [SpotifyAlbumEntity] = []
+        var artists: [SpotifyArtistEntity] = []
+        var playlists: [SpotifyPlaylistEntity] = []
+
         let vars: [String: Any] = [
             "searchTerm": query,
             "offset": 0,
@@ -271,18 +280,21 @@ actor SpotifyLibraryService {
         if let json = await queryPathfinder(operation: Operation.searchDesktop, variables: vars, creds: creds),
            let searchV2 = (json["data"] as? [String: Any])?["searchV2"] as? [String: Any] {
             let trackItems = ((searchV2["tracksV2"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
-            let songs = trackItems.compactMap { entry -> SpotifyTrackEntity? in
-                guard let data = (entry["item"] as? [String: Any])?["data"] as? [String: Any] else { return nil }
+            songs = trackItems.compactMap { entry -> SpotifyTrackEntity? in
+                let data = ((entry["item"] as? [String: Any])?["data"] as? [String: Any]) ?? (entry["data"] as? [String: Any])
+                guard let data else { return nil }
                 return parsePathfinderTrack(data)
             }
             let albumItems = ((searchV2["albumsV2"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
-            let albums = albumItems.compactMap { entry -> SpotifyAlbumEntity? in
-                guard let data = entry["data"] as? [String: Any] else { return nil }
+            albums = albumItems.compactMap { entry -> SpotifyAlbumEntity? in
+                let data = (entry["data"] as? [String: Any]) ?? ((entry["item"] as? [String: Any])?["data"] as? [String: Any])
+                guard let data else { return nil }
                 return parsePathfinderAlbum(data)
             }
             let artistItems = ((searchV2["artists"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
-            let artists = artistItems.compactMap { entry -> SpotifyArtistEntity? in
-                guard let data = entry["data"] as? [String: Any],
+            artists = artistItems.compactMap { entry -> SpotifyArtistEntity? in
+                let data = (entry["data"] as? [String: Any]) ?? ((entry["item"] as? [String: Any])?["data"] as? [String: Any])
+                guard let data,
                       let uri = data["uri"] as? String,
                       let id = idFromURI(uri)
                 else { return nil }
@@ -291,8 +303,9 @@ actor SpotifyLibraryService {
                 return SpotifyArtistEntity(id: id, uri: uri, name: name, thumbnailUrl: bestImageURL(fromSources: sources), updatedAt: Date())
             }
             let playlistItems = ((searchV2["playlists"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
-            let playlists = playlistItems.compactMap { entry -> SpotifyPlaylistEntity? in
-                guard let data = entry["data"] as? [String: Any],
+            playlists = playlistItems.compactMap { entry -> SpotifyPlaylistEntity? in
+                let data = (entry["data"] as? [String: Any]) ?? ((entry["item"] as? [String: Any])?["data"] as? [String: Any])
+                guard let data,
                       let uri = data["uri"] as? String,
                       let id = idFromURI(uri)
                 else { return nil }
@@ -309,51 +322,79 @@ actor SpotifyLibraryService {
                     updatedAt: Date()
                 )
             }
-            if !songs.isEmpty || !albums.isEmpty || !artists.isEmpty || !playlists.isEmpty {
-                try? await SpotifyLibraryStore.shared.upsertTracks(songs)
-                return (songs, albums, artists, playlists)
+        }
+
+        // REST /v1/search fallback for any missing category
+        if songs.isEmpty || albums.isEmpty || artists.isEmpty || playlists.isEmpty,
+           let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let rest = await getREST(
+            urlString: "https://api.spotify.com/v1/search?q=\(encoded)&type=track,album,artist,playlist&limit=\(limit)",
+            creds: creds
+           ) {
+            if songs.isEmpty {
+                songs = ((rest["tracks"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).compactMap { parseRESTTrack($0) }
+            }
+            if albums.isEmpty {
+                albums = ((rest["albums"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).compactMap { parseRESTAlbum($0) }
+            }
+            if artists.isEmpty {
+                artists = ((rest["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).compactMap { dict -> SpotifyArtistEntity? in
+                    guard let id = dict["id"] as? String else { return nil }
+                    return SpotifyArtistEntity(
+                        id: id,
+                        uri: (dict["uri"] as? String) ?? "spotify:artist:\(id)",
+                        name: (dict["name"] as? String) ?? "Artist",
+                        thumbnailUrl: bestImageURL(fromSources: dict["images"] as? [[String: Any]]),
+                        updatedAt: Date()
+                    )
+                }
+            }
+            if playlists.isEmpty {
+                playlists = ((rest["playlists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).compactMap { dict -> SpotifyPlaylistEntity? in
+                    guard let id = dict["id"] as? String else { return nil }
+                    return SpotifyPlaylistEntity(
+                        id: id,
+                        uri: (dict["uri"] as? String) ?? "spotify:playlist:\(id)",
+                        name: (dict["name"] as? String) ?? "Playlist",
+                        ownerName: (dict["owner"] as? [String: Any])?["display_name"] as? String,
+                        thumbnailUrl: bestImageURL(fromSources: dict["images"] as? [[String: Any]]),
+                        remoteSongCount: (dict["tracks"] as? [String: Any])?["total"] as? Int,
+                        updatedAt: Date()
+                    )
+                }
             }
         }
 
-        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let rest = await getREST(
-                urlString: "https://api.spotify.com/v1/search?q=\(encoded)&type=track,album,artist,playlist&limit=\(limit)",
-                creds: creds
-              )
-        else { return ([], [], [], []) }
+        // Final fallback for songs: proven `searchTracks` Pathfinder query used by Canvas
+        if songs.isEmpty {
+            songs = await searchTracks(query: query, limit: limit)
+        } else {
+            try? await SpotifyLibraryStore.shared.upsertTracks(songs)
+        }
 
-        let songs = ((rest["tracks"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).compactMap { parseRESTTrack($0) }
-        let albums = ((rest["albums"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).compactMap { parseRESTAlbum($0) }
-        let artists = ((rest["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).compactMap { dict -> SpotifyArtistEntity? in
-            guard let id = dict["id"] as? String else { return nil }
-            return SpotifyArtistEntity(
-                id: id,
-                uri: (dict["uri"] as? String) ?? "spotify:artist:\(id)",
-                name: (dict["name"] as? String) ?? "Artist",
-                thumbnailUrl: bestImageURL(fromSources: dict["images"] as? [[String: Any]]),
-                updatedAt: Date()
-            )
-        }
-        let playlists = ((rest["playlists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).compactMap { dict -> SpotifyPlaylistEntity? in
-            guard let id = dict["id"] as? String else { return nil }
-            return SpotifyPlaylistEntity(
-                id: id,
-                uri: (dict["uri"] as? String) ?? "spotify:playlist:\(id)",
-                name: (dict["name"] as? String) ?? "Playlist",
-                ownerName: (dict["owner"] as? [String: Any])?["display_name"] as? String,
-                thumbnailUrl: bestImageURL(fromSources: dict["images"] as? [[String: Any]]),
-                remoteSongCount: (dict["tracks"] as? [String: Any])?["total"] as? Int,
-                updatedAt: Date()
-            )
-        }
-        try? await SpotifyLibraryStore.shared.upsertTracks(songs)
         return (songs, albums, artists, playlists)
     }
 
     func resolveSpotifyTrack(for song: SongItem) async -> SpotifyTrackEntity? {
-        if let spotifyId = SpotifyTrackEntity.spotifyTrackId(fromSynthetic: song.videoId),
-           let stored = try? await SpotifyLibraryStore.shared.fetchTrack(id: spotifyId) {
-            return stored
+        if let spotifyId = SpotifyTrackEntity.spotifyTrackId(fromSynthetic: song.videoId) {
+            if let stored = try? await SpotifyLibraryStore.shared.fetchTrack(id: spotifyId) {
+                return stored
+            }
+            return SpotifyTrackEntity(
+                id: spotifyId,
+                uri: "spotify:track:\(spotifyId)",
+                title: song.title,
+                artistName: song.artists.map(\.name).joined(separator: ", "),
+                albumName: song.album,
+                albumId: nil,
+                duration: song.duration,
+                thumbnailUrl: song.thumbnailUrl,
+                isExplicit: song.isExplicit,
+                liked: false,
+                likedPosition: nil,
+                youtubeVideoId: nil,
+                updatedAt: Date()
+            )
         }
         if let byYouTube = try? await SpotifyLibraryStore.shared.findTrack(byYouTubeVideoId: song.videoId) {
             return byYouTube
@@ -379,38 +420,44 @@ actor SpotifyLibraryService {
         guard let track = await resolveSpotifyTrack(for: song) else {
             throw SpotifySyncError.requestFailed("Could not match \"\(song.title)\" on Spotify.")
         }
-
-        var mutableTrack = track
-        if !SpotifyTrackMatcher.isSyntheticId(song.videoId) {
-            mutableTrack.youtubeVideoId = song.videoId
-        }
-
-        // Persist locally first so Nugget keeps the liked state even if Spotify's
-        // web-player token lacks write scope on remote endpoints.
-        try await SpotifyLibraryStore.shared.setTrackLiked(mutableTrack, liked: liked)
-        if let ytId = mutableTrack.youtubeVideoId, !ytId.isEmpty {
-            try? await SpotifyLibraryStore.shared.saveMatchedYouTubeVideoId(ytId, forSpotifyTrackId: mutableTrack.id)
-        }
-        await MainActor.run {
-            NotificationCenter.default.post(name: .spotifyLibraryUpdated, object: nil)
-        }
-
         let creds = try await credentials()
-        let uri = mutableTrack.uri.isEmpty ? "spotify:track:\(mutableTrack.id)" : mutableTrack.uri
+        let uri = track.uri.isEmpty ? "spotify:track:\(track.id)" : track.uri
         let op = liked ? Operation.addToLibrary : Operation.removeFromLibrary
-        let pathfinderOK = (await queryPathfinder(operation: op, variables: ["uris": [uri]], creds: creds)) != nil
 
-        if !pathfinderOK {
-            let encodedURI = uri.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? uri
-            let restOK = await sendREST(
-                urlString: "https://api.spotify.com/v1/me/library?uris=\(encodedURI)",
+        var succeeded = false
+        for vars in [["libraryItemUris": [uri]], ["uris": [uri]]] {
+            if await queryPathfinder(operation: op, variables: vars, creds: creds, allowGET: false) != nil {
+                succeeded = true
+                break
+            }
+        }
+
+        if !succeeded {
+            succeeded = await sendREST(
+                urlString: "https://api.spotify.com/v1/me/tracks?ids=\(track.id)",
                 method: liked ? "PUT" : "DELETE",
                 body: nil,
                 creds: creds
             )
-            if !restOK {
-                Log.spotify.warning("Remote Spotify like sync rejected for uri=\(uri) liked=\(liked); kept local state.")
-            }
+        }
+
+        if !succeeded {
+            succeeded = await sendREST(
+                urlString: "https://api.spotify.com/v1/me/tracks",
+                method: liked ? "PUT" : "DELETE",
+                body: ["ids": [track.id]],
+                creds: creds
+            )
+        }
+
+        guard succeeded else {
+            Log.spotify.error("Spotify like mutation failed for \(uri) liked=\(liked)")
+            throw SpotifySyncError.requestFailed("Spotify rejected the like update.")
+        }
+
+        try await SpotifyLibraryStore.shared.setTrackLiked(track, liked: liked)
+        await MainActor.run {
+            NotificationCenter.default.post(name: .spotifyLibraryUpdated, object: nil)
         }
     }
 
@@ -431,7 +478,7 @@ actor SpotifyLibraryService {
                 "fromUid": NSNull()
             ]
         ]
-        let pathfinderOK = (await queryPathfinder(operation: Operation.addToPlaylist, variables: vars, creds: creds)) != nil
+        let pathfinderOK = (await queryPathfinder(operation: Operation.addToPlaylist, variables: vars, creds: creds, allowGET: false)) != nil
         var restOK = false
         if !pathfinderOK {
             restOK = await sendREST(
@@ -600,11 +647,7 @@ actor SpotifyLibraryService {
         guard let (_, response) = try? await URLSession.shared.data(for: request),
               let status = (response as? HTTPURLResponse)?.statusCode
         else { return false }
-        if !(200...299).contains(status) {
-            Log.spotify.warning("REST \(method) \(urlString) failed with status \(status)")
-            return false
-        }
-        return true
+        return (200...299).contains(status)
     }
 
     private func postREST(urlString: String, body: [String: Any], creds: Credentials) async -> [String: Any]? {
@@ -650,6 +693,7 @@ actor SpotifyLibraryService {
         var playlists: [SpotifyPlaylistEntity] = []
         var albums: [SpotifyAlbumEntity] = []
         var artists: [SpotifyArtistEntity] = []
+        var succeeded: Bool = false
     }
 
     private func fetchLibraryOverview(creds: Credentials) async throws -> LibraryOverview {
@@ -717,7 +761,7 @@ actor SpotifyLibraryService {
                     }
                 } else if uri.hasPrefix("spotify:album:"), let id = idFromURI(uri) {
                     if seenAlbums.insert(id).inserted,
-                       let album = parsePathfinderAlbum(data) {
+                       let album = parsePathfinderAlbum(data, fallbackUri: uri) {
                         out.albums.append(album)
                     }
                 } else if uri.hasPrefix("spotify:artist:"), let id = idFromURI(uri) {
@@ -745,6 +789,7 @@ actor SpotifyLibraryService {
         }
 
         if pathfinderSucceeded {
+            out.succeeded = true
             return out
         }
 
@@ -752,16 +797,20 @@ actor SpotifyLibraryService {
         async let restPlaylists = fetchRESTPlaylists(creds: creds)
         async let restAlbums = fetchRESTAlbums(creds: creds)
         async let restArtists = fetchRESTArtists(creds: creds)
+        let p = await restPlaylists
+        let a = await restAlbums
+        let ar = await restArtists
         return LibraryOverview(
-            playlists: await restPlaylists,
-            albums: await restAlbums,
-            artists: await restArtists
+            playlists: p,
+            albums: a,
+            artists: ar,
+            succeeded: !p.isEmpty || !a.isEmpty || !ar.isEmpty
         )
     }
 
     // MARK: - Liked Songs
 
-    private func fetchAllLikedTracks(creds: Credentials) async throws -> [SpotifyTrackEntity] {
+    private func fetchAllLikedTracks(creds: Credentials) async throws -> (tracks: [SpotifyTrackEntity], succeeded: Bool) {
         var result: [SpotifyTrackEntity] = []
         var offset = 0
         let limit = 50
@@ -799,11 +848,12 @@ actor SpotifyLibraryService {
         }
 
         if pathfinderSucceeded {
-            return result
+            return (result, true)
         }
 
         // REST fallback: /v1/me/tracks
         var restOffset = 0
+        var restSucceeded = false
         while restOffset < 2500 {
             guard let json = await getREST(
                 urlString: "https://api.spotify.com/v1/me/tracks?limit=50&offset=\(restOffset)",
@@ -811,6 +861,7 @@ actor SpotifyLibraryService {
             ),
                   let items = json["items"] as? [[String: Any]]
             else { break }
+            restSucceeded = true
             for entry in items {
                 if let trackDict = entry["track"] as? [String: Any],
                    var parsed = parseRESTTrack(trackDict) {
@@ -822,7 +873,10 @@ actor SpotifyLibraryService {
             if items.count < 50 { break }
             restOffset += items.count
         }
-        return result
+        if !restSucceeded {
+            Log.spotify.error("Failed to fetch Spotify Liked Songs via both Pathfinder fetchLibraryTracks and REST /v1/me/tracks")
+        }
+        return (result, restSucceeded)
     }
 
     // MARK: - Playlist Tracks
@@ -1048,27 +1102,87 @@ actor SpotifyLibraryService {
 
     // MARK: - Pathfinder & HTTP
 
+    private func hasValidData(_ json: [String: Any]) -> Bool {
+        guard let data = json["data"] else { return false }
+        return !(data is NSNull)
+    }
+
     private func queryPathfinder(
         operation: String,
         variables: [String: Any],
-        creds: Credentials
+        creds: Credentials,
+        allowGET: Bool = true
     ) async -> [String: Any]? {
         let fallback = Operation.fallbackHashes[operation] ?? ""
         let hash = await CanvasQueryHashes.shared.hash(operation: operation, fallback: fallback)
-        if let result = await postPathfinder(operation: operation, hash: hash, variables: variables, creds: creds) {
-            if !isPersistedQueryError(result) {
-                return result
+
+        func execute(usingHash currentHash: String) async -> (json: [String: Any]?, staleHash: Bool) {
+            if allowGET, let json = await getPathfinder(operation: operation, hash: currentHash, variables: variables, creds: creds) {
+                if hasValidData(json) { return (json, false) }
+                if isPersistedQueryError(json) { return (nil, true) }
             }
-            let refreshed = await CanvasQueryHashes.shared.hash(
-                operation: operation,
-                fallback: fallback,
-                forceRefresh: true
-            )
-            if refreshed != hash,
-               let retried = await postPathfinder(operation: operation, hash: refreshed, variables: variables, creds: creds),
-               !isPersistedQueryError(retried) {
-                return retried
+            if let json = await postPathfinder(operation: operation, hash: currentHash, variables: variables, creds: creds) {
+                if hasValidData(json) { return (json, false) }
+                if isPersistedQueryError(json) { return (nil, true) }
+                if let errors = json["errors"] {
+                    Log.spotify.error("Pathfinder \(operation) GraphQL error: \(errors)")
+                }
             }
+            return (nil, false)
+        }
+
+        let firstAttempt = await execute(usingHash: hash)
+        if let valid = firstAttempt.json {
+            return valid
+        }
+
+        let refreshed = await CanvasQueryHashes.shared.hash(
+            operation: operation,
+            fallback: fallback,
+            forceRefresh: true
+        )
+        if refreshed != hash || firstAttempt.staleHash {
+            let secondAttempt = await execute(usingHash: refreshed)
+            if let valid = secondAttempt.json {
+                return valid
+            }
+        }
+        return nil
+    }
+
+    private func getPathfinder(
+        operation: String,
+        hash: String,
+        variables: [String: Any],
+        creds: Credentials
+    ) async -> [String: Any]? {
+        guard !hash.isEmpty,
+              let varData = try? JSONSerialization.data(withJSONObject: variables),
+              let varString = String(data: varData, encoding: .utf8)
+        else { return nil }
+        for endpoint in [CanvasEndpoints.pathfinderSearch, CanvasEndpoints.pathfinderCanvas] {
+            guard var components = URLComponents(string: endpoint) else { continue }
+            components.queryItems = [
+                URLQueryItem(name: "operationName", value: operation),
+                URLQueryItem(name: "variables", value: varString),
+                URLQueryItem(name: "extensions", value: #"{"persistedQuery":{"version":1,"sha256Hash":"\#(hash)"}}"#)
+            ]
+            guard let url = components.url else { continue }
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
+            if let clientToken = creds.clientToken {
+                request.setValue(clientToken, forHTTPHeaderField: "Client-Token")
+            }
+            request.setValue("WebPlayer", forHTTPHeaderField: "App-platform")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("en", forHTTPHeaderField: "Accept-Language")
+            request.setValue(CanvasEndpoints.webUserAgent, forHTTPHeaderField: "User-Agent")
+
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+            return json
         }
         return nil
     }
@@ -1153,8 +1267,12 @@ actor SpotifyLibraryService {
         return ranked.max(by: { $0.1 < $1.1 })?.0
     }
 
-    private func parsePathfinderAlbum(_ data: [String: Any], fallbackArtist: String? = nil) -> SpotifyAlbumEntity? {
-        let uri = (data["uri"] as? String) ?? ""
+    private func parsePathfinderAlbum(
+        _ data: [String: Any],
+        fallbackArtist: String? = nil,
+        fallbackUri: String? = nil
+    ) -> SpotifyAlbumEntity? {
+        let uri = (data["uri"] as? String) ?? fallbackUri ?? ""
         guard let id = idFromURI(uri) else { return nil }
         let title = (data["name"] as? String) ?? "Album"
         let artistNames = ((data["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? [])
