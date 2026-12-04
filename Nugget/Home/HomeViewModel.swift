@@ -74,6 +74,19 @@ final class HomeViewModel {
             guard let self else { return }
             if SettingsStore.shared.librarySource == .spotify {
                 self.cachedLocalSections = await SpotifyHomeService.shared.buildLocalSections()
+                if self.selectedChip == nil,
+                   let recentTracks = try? await SpotifyLibraryStore.shared.fetchRecentPlayedTracks(limit: 12),
+                   !recentTracks.isEmpty {
+                    let recentItems = recentTracks.toSongItems().map(YTItem.song)
+                    if var sections = self.homePage?.sections {
+                        if let idx = sections.firstIndex(where: { $0.title.localizedCaseInsensitiveContains("recently played") }) {
+                            sections[idx].items = recentItems
+                        } else if !sections.isEmpty {
+                            sections.insert(HomePage.Section(title: "Recently Played", items: recentItems), at: min(1, sections.count))
+                        }
+                        self.homePage?.sections = sections
+                    }
+                }
                 self.mergeSections()
                 return
             }
@@ -314,11 +327,17 @@ final class HomeViewModel {
 
     func toggleChip(_ chip: HomePage.Chip?) {
         cleanup.chipTask?.cancel()
-        if chip == nil || chip?.title == selectedChip?.title {
-            homePage = previousHomePage
+        let isAllReset = chip?.title.lowercased() == "all" && (chip?.params ?? "").isEmpty
+        if chip == nil || chip?.title == selectedChip?.title || (isAllReset && selectedChip != nil) {
+            if let previousHomePage {
+                homePage = previousHomePage
+            }
             previousHomePage = nil
             selectedChip = nil
             mergeSections()
+            return
+        }
+        if isAllReset {
             return
         }
 
@@ -385,9 +404,18 @@ final class HomeViewModel {
 
     private func mergeSections() {
         let serverSections = homePage?.sections.enumerated().map { mapServerSection($1, index: $0) } ?? []
-        let all = cachedLocalSections + serverSections + cachedPhase2Sections
-        let merged = orderSections(all)
-        homeSections = merged
+        if selectedChip != nil {
+            homeSections = serverSections.compactMap { section -> HomeSection? in
+                let filtered = applyFilters(section)
+                return filtered.items.isEmpty ? nil : filtered
+            }
+            return
+        }
+        // Preserve the exact server feed order first when available; use local
+        // and phase-2 personalized shelves as non-overwriting supplements below
+        // (or as the primary feed when offline / logged out).
+        let ordered = orderSections(server: serverSections, supplementary: cachedLocalSections + cachedPhase2Sections)
+        homeSections = ordered
     }
 
     private func mapServerSection(_ section: HomePage.Section, index: Int) -> HomeSection {
@@ -407,27 +435,36 @@ final class HomeViewModel {
         return .homePageSection(section, index: index)
     }
 
-    private func orderSections(_ sections: [HomeSection]) -> [HomeSection] {
-        let filtered = sections.compactMap { section -> HomeSection? in
-            let f = applyFilters(section)
-            if case .quickPicks = f { return f }
-            return f.items.isEmpty ? nil : f
-        }
+    private func orderSections(server: [HomeSection], supplementary: [HomeSection]) -> [HomeSection] {
+        var result: [HomeSection] = []
+        var seenIds = Set<String>()
 
-        var byId: [String: HomeSection] = [:]
-        for section in filtered {
-            if let existing = byId[section.id] {
-                if section.items.count > existing.items.count {
-                    byId[section.id] = section
-                }
-            } else {
-                byId[section.id] = section
+        for section in server {
+            let filtered = applyFilters(section)
+            let isEmpty = filtered.items.isEmpty
+            if case .quickPicks = filtered {
+                if !SettingsStore.shared.showQuickPicks { continue }
+            } else if isEmpty {
+                continue
+            }
+            if seenIds.insert(filtered.id).inserted {
+                result.append(filtered)
             }
         }
 
-        return byId.values.sorted { a, b in
-            sectionWeight(a) > sectionWeight(b)
+        let sortedSupplements = supplementary.compactMap { section -> HomeSection? in
+            let filtered = applyFilters(section)
+            if case .quickPicks = filtered {
+                return SettingsStore.shared.showQuickPicks ? filtered : nil
+            }
+            return filtered.items.isEmpty ? nil : filtered
+        }.sorted { sectionWeight($0) > sectionWeight($1) }
+
+        for section in sortedSupplements where seenIds.insert(section.id).inserted {
+            result.append(section)
         }
+
+        return result
     }
 
     private func applyFilters(_ section: HomeSection) -> HomeSection {
