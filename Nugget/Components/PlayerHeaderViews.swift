@@ -82,7 +82,8 @@ struct PlayerTitleBlock: View {
     }
 }
 
-/// Heart toggle for player surfaces (FullPlayer, Queue, Lyrics).
+/// Like toggle for player surfaces (FullPlayer, Queue, Lyrics).
+/// Uses a red heart in YouTube mode and a circular green tick in Spotify mode.
 struct PlayerLikeButton: View {
     var isLiked: Bool
     var activeColor: Color = .red
@@ -90,11 +91,31 @@ struct PlayerLikeButton: View {
     var fontSize: CGFloat = 17
     let onToggle: () -> Void
 
+    @State private var settings = SettingsStore.shared
+
+    private var isSpotifyMode: Bool {
+        settings.librarySource == .spotify
+    }
+
+    private var symbolName: String {
+        if isSpotifyMode {
+            return isLiked ? "checkmark.circle.fill" : "plus.circle"
+        }
+        return isLiked ? "heart.fill" : "heart"
+    }
+
+    private var symbolColor: Color {
+        if isLiked {
+            return isSpotifyMode ? Color(red: 0.11, green: 0.72, blue: 0.33) : activeColor
+        }
+        return inactiveColor
+    }
+
     var body: some View {
         Button(action: onToggle) {
-            Image(systemName: isLiked ? "heart.fill" : "heart")
-                .font(.system(size: fontSize, weight: .regular))
-                .foregroundStyle(isLiked ? activeColor : inactiveColor)
+            Image(systemName: symbolName)
+                .font(.system(size: isSpotifyMode ? fontSize + 3 : fontSize, weight: isSpotifyMode ? .medium : .regular))
+                .foregroundStyle(symbolColor)
                 .frame(width: 36, height: 36)
         }
     }
