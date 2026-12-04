@@ -373,11 +373,12 @@ actor CanvasQueryHashes {
     static let shared = CanvasQueryHashes()
 
     private static let foundTTL: TimeInterval = 12 * 3600
-    private static let missedTTL: TimeInterval = 30 * 60
-    private static let maxScripts = 16
+    private static let missedTTL: TimeInterval = 5 * 60
+    private static let maxScripts = 60
 
     private var hashes: [String: String] = [:]
     private var checkedAt: [String: Date] = [:]
+    private var lastCrawlAt = Date.distantPast
 
     func hash(operation: String = "canvas", fallback: String, forceRefresh: Bool = false) async -> String {
         let currentHash = hashes[operation]
@@ -385,6 +386,11 @@ actor CanvasQueryHashes {
         let ttl = currentHash == nil ? Self.missedTTL : Self.foundTTL
         if !forceRefresh, age < ttl { return currentHash ?? fallback }
         checkedAt[operation] = Date()
+
+        let crawlAge = Date().timeIntervalSince(lastCrawlAt)
+        if !forceRefresh, crawlAge < Self.missedTTL, let cached = hashes[operation] {
+            return cached
+        }
         if let found = await lookUp(operation: operation) {
             hashes[operation] = found
             return found
@@ -394,6 +400,7 @@ actor CanvasQueryHashes {
 
     private func lookUp(operation: String) async -> String? {
         guard let html = await fetch("https://open.spotify.com/") else { return nil }
+        lastCrawlAt = Date()
         var queue = webPlayerScripts(html)
         var visited = Set<String>()
         var fetchedCount = 0
@@ -407,7 +414,6 @@ actor CanvasQueryHashes {
             if let found = hashes[operation] {
                 return found
             }
-            // Also queue referenced web-player chunk scripts (e.g. xpui-snapshot / routes)
             for chunk in webPlayerScripts(body) where !visited.contains(chunk) {
                 queue.append(chunk)
             }
@@ -416,17 +422,22 @@ actor CanvasQueryHashes {
     }
 
     private func cacheAllHashes(in script: String) {
-        let pattern = #"["'](\w+)["']\s*,\s*["'](?:query|mutation)["']\s*,\s*["']([0-9a-f]{64})["']"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
         let now = Date()
-        for match in regex.matches(in: script, range: NSRange(script.startIndex..., in: script)) {
-            guard let nameRange = Range(match.range(at: 1), in: script),
-                  let hashRange = Range(match.range(at: 2), in: script)
-            else { continue }
-            let op = String(script[nameRange])
-            let sha = String(script[hashRange])
-            hashes[op] = sha
-            checkedAt[op] = now
+        let patterns = [
+            #"["'](\w+)["']\s*,\s*["'](?:query|mutation)["']\s*,\s*["']([0-9a-f]{64})["']"#,
+            #"["']operationName["']?\s*:\s*["'](\w+)["'][^}]{0,220}["']sha256Hash["']?\s*:\s*["']([0-9a-f]{64})["']"#
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            for match in regex.matches(in: script, range: NSRange(script.startIndex..., in: script)) {
+                guard let nameRange = Range(match.range(at: 1), in: script),
+                      let hashRange = Range(match.range(at: 2), in: script)
+                else { continue }
+                let op = String(script[nameRange])
+                let sha = String(script[hashRange])
+                hashes[op] = sha
+                checkedAt[op] = now
+            }
         }
     }
 
@@ -444,11 +455,22 @@ actor CanvasQueryHashes {
     private func webPlayerScripts(_ text: String) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
-        let pattern = #"https://open\.spotifycdn\.com/cdn/build/web-player/[A-Za-z0-9._~-]+\.js"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            let url = String(text[Range(match.range, in: text)!])
-            if seen.insert(url).inserted { out.append(url) }
+        let fullPattern = #"https://open\.spotifycdn\.com/cdn/build/(?:web-player|mobile-web-player)/[A-Za-z0-9._~-]+\.js"#
+        if let regex = try? NSRegularExpression(pattern: fullPattern) {
+            for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                let url = String(text[Range(match.range, in: text)!])
+                if seen.insert(url).inserted { out.append(url) }
+            }
+        }
+        // Discover hashed webpack chunk filenames referenced inside the entry scripts.
+        let chunkPattern = #"["']([a-zA-Z0-9._~-]+\.[0-9a-f]{8,12}\.js)["']"#
+        if let regex = try? NSRegularExpression(pattern: chunkPattern) {
+            for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let range = Range(match.range(at: 1), in: text) else { continue }
+                let file = String(text[range])
+                let url = "https://open.spotifycdn.com/cdn/build/web-player/\(file)"
+                if seen.insert(url).inserted { out.append(url) }
+            }
         }
         return out
     }
