@@ -38,8 +38,12 @@ struct SongMenuSheet: View {
                 actionGrid
                 MenuCard {
                     MenuRow(
-                        icon: isLiked ? "heart.slash" : "heart",
-                        title: isLiked ? "Unlike" : "Like"
+                        icon: settings.librarySource == .spotify
+                            ? (isLiked ? "checkmark.circle.fill" : "plus.circle")
+                            : (isLiked ? "heart.slash" : "heart"),
+                        title: settings.librarySource == .spotify
+                            ? (isLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
+                            : (isLiked ? "Unlike" : "Like")
                     ) {
                         Task { await likeStore.toggle(song: song) }
                     }
