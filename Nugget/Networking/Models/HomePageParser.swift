@@ -43,8 +43,11 @@ extension HomePageParser {
         }
         return chips.compactMap { chipDict in
             guard let chipRenderer = chipDict["chipCloudChipRenderer"] as? [String: Any] else { return nil }
-            let title = InnerTubeJSON.runsText(chipRenderer["text"] as? [String: Any]) ?? ""
-            let nav = chipRenderer["navigationEndpoint"] as? [String: Any]
+            let title = (InnerTubeJSON.runsText(chipRenderer["text"] as? [String: Any]) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { return nil }
+            let nav = (chipRenderer["navigationEndpoint"] as? [String: Any])
+                ?? (chipRenderer["onSelectedCommand"] as? [String: Any])
             let params = (nav?["browseEndpoint"] as? [String: Any])?["params"] as? String
             return HomePage.Chip(title: title, params: params)
         }
@@ -60,8 +63,30 @@ extension HomePageParser {
     }
 
     static func parseSection(from contentDict: [String: Any]) -> HomePage.Section? {
-        guard let carousel = contentDict["musicCarouselShelfRenderer"] as? [String: Any] else { return nil }
-        return parseCarouselSection(from: carousel)
+        if let carousel = contentDict["musicCarouselShelfRenderer"] as? [String: Any] {
+            return parseCarouselSection(from: carousel)
+        }
+        if let immersive = contentDict["musicImmersiveCarouselShelfRenderer"] as? [String: Any] {
+            let header = (immersive["header"] as? [String: Any])?["musicCarouselShelfBasicHeaderRenderer"] as? [String: Any]
+            let title = (header.flatMap { InnerTubeJSON.runsText($0["title"] as? [String: Any]) }) ?? "Featured"
+            let items = parseItems(from: immersive["contents"] as? [[String: Any]] ?? [])
+            guard !items.isEmpty else { return nil }
+            return HomePage.Section(title: title, items: items)
+        }
+        if let shelf = contentDict["musicShelfRenderer"] as? [String: Any] {
+            let title = shelfTitle(shelf) ?? "Songs"
+            let items = parseItems(from: shelf["contents"] as? [[String: Any]] ?? [])
+            guard !items.isEmpty else { return nil }
+            return HomePage.Section(title: title, items: items)
+        }
+        if let grid = contentDict["gridRenderer"] as? [String: Any] {
+            let header = (grid["header"] as? [String: Any])?["gridHeaderRenderer"] as? [String: Any]
+            let title = (header.flatMap { InnerTubeJSON.runsText($0["title"] as? [String: Any]) }) ?? "More"
+            let items = parseItems(from: grid["items"] as? [[String: Any]] ?? [])
+            guard !items.isEmpty else { return nil }
+            return HomePage.Section(title: title, items: items)
+        }
+        return nil
     }
 
     static func parseCarouselSection(from carousel: [String: Any]) -> HomePage.Section? {
@@ -87,7 +112,8 @@ extension HomePageParser {
                 return parseTwoRowItem(twoRow)
             }
             if let responsiveList = itemDict["musicResponsiveListItemRenderer"] as? [String: Any] {
-                return SongItem.from(responsiveList).map { YTItem.song($0) }
+                return YTItem.fromResponsiveListItem(responsiveList)
+                    ?? SongItem.from(responsiveList).map { YTItem.song($0) }
             }
             return nil
         }
