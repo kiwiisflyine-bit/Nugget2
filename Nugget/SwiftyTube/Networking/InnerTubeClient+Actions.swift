@@ -569,10 +569,18 @@ public extension InnerTubeClient {
 
     // MARK: - Playback tracking
 
+    struct PlaybackHistorySession: Sendable {
+        public let cpn: String
+        public let watchtimeUrl: String?
+        public let durationSeconds: Int?
+    }
+
     func registerPlayback(
         trackingUrl: String,
         playlistId: String? = nil,
-        client: YouTubeClient? = nil
+        client: YouTubeClient? = nil,
+        cpn: String? = nil,
+        extraQueryItems: [URLQueryItem] = []
     ) async throws {
         let client = client ?? config.defaultClient
         guard let request = RequestBuilder.buildPlaybackTrackingRequest(
@@ -580,7 +588,9 @@ public extension InnerTubeClient {
             trackingUrl: trackingUrl,
             client: client,
             auth: auth,
-            playlistId: playlistId
+            playlistId: playlistId,
+            cpn: cpn,
+            extraQueryItems: extraQueryItems
         ) else {
             SwiftyTubeLog.error("Failed to build playback tracking request")
             throw InnerTubeError.invalidResponse
@@ -591,5 +601,106 @@ public extension InnerTubeClient {
             throw InnerTubeError.httpError(statusCode: http.statusCode, data: data)
         }
         SwiftyTubeLog.debug("Playback registered - status=\(http.statusCode) bytes=\(data.count)")
+    }
+
+    /// Registers a song play with YouTube Music's watch history using an
+    /// authenticated `WEB_REMIX` `/player` call so the tracking URLs match the
+    /// active user session and client identity, then sends both the initial
+    /// `playback` beacon and a `watchtime` progress ping.
+    func reportPlaybackToHistory(
+        videoId: String,
+        playedSeconds: TimeInterval,
+        playlistId: String? = nil,
+        fallbackTrackingUrl: String? = nil
+    ) async throws -> PlaybackHistorySession {
+        let client = YouTubeClient.webRemix
+        let cpn = RequestBuilder.randomCpn()
+
+        var playbackUrl: String?
+        var watchtimeUrl: String?
+        var durationSeconds: Int?
+
+        if let response: PlayerResponse = try? await playerResponse(
+            videoId: videoId,
+            playlistId: playlistId,
+            client: client
+        ) {
+            playbackUrl = response.playbackTracking?.videostatsPlaybackUrl?.baseUrl
+            watchtimeUrl = response.playbackTracking?.videostatsWatchtimeUrl?.baseUrl
+            durationSeconds = response.videoDetails?.lengthSeconds.flatMap(Int.init)
+        }
+
+        if playbackUrl == nil {
+            playbackUrl = fallbackTrackingUrl
+        }
+        guard let playbackUrl else {
+            throw InnerTubeError.invalidResponse
+        }
+
+        var playbackExtras: [URLQueryItem] = [URLQueryItem(name: "rtn", value: "0")]
+        if let durationSeconds, durationSeconds > 0 {
+            playbackExtras.append(URLQueryItem(name: "len", value: "\(durationSeconds)"))
+        }
+        try await registerPlayback(
+            trackingUrl: playbackUrl,
+            playlistId: playlistId,
+            client: client,
+            cpn: cpn,
+            extraQueryItems: playbackExtras
+        )
+
+        if let watchtimeUrl {
+            try? await registerWatchtime(
+                trackingUrl: watchtimeUrl,
+                cpn: cpn,
+                startSeconds: 0,
+                endSeconds: playedSeconds,
+                durationSeconds: durationSeconds,
+                state: "playing",
+                isFinal: false,
+                playlistId: playlistId,
+                client: client
+            )
+        }
+
+        return PlaybackHistorySession(
+            cpn: cpn,
+            watchtimeUrl: watchtimeUrl,
+            durationSeconds: durationSeconds
+        )
+    }
+
+    func registerWatchtime(
+        trackingUrl: String,
+        cpn: String,
+        startSeconds: TimeInterval,
+        endSeconds: TimeInterval,
+        durationSeconds: Int? = nil,
+        state: String = "paused",
+        isFinal: Bool = true,
+        playlistId: String? = nil,
+        client: YouTubeClient? = nil
+    ) async throws {
+        let clampedStart = max(0, startSeconds)
+        let clampedEnd = max(clampedStart, endSeconds)
+        var extras: [URLQueryItem] = [
+            URLQueryItem(name: "st", value: String(format: "%.3f", clampedStart)),
+            URLQueryItem(name: "et", value: String(format: "%.3f", clampedEnd)),
+            URLQueryItem(name: "cmt", value: String(format: "%.3f", clampedEnd)),
+            URLQueryItem(name: "state", value: state)
+        ]
+        if isFinal {
+            extras.append(URLQueryItem(name: "final", value: "1"))
+        }
+        if let durationSeconds, durationSeconds > 0 {
+            extras.append(URLQueryItem(name: "len", value: "\(durationSeconds)"))
+        }
+        try await registerPlayback(
+            trackingUrl: trackingUrl,
+            playlistId: playlistId,
+            client: client ?? .webRemix,
+            cpn: cpn,
+            extraQueryItems: extras
+        )
     }
 }
