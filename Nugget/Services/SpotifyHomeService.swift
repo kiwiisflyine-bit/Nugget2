@@ -174,7 +174,8 @@ actor SpotifyHomeService {
         }
 
         // Daily Discover from a recent play or Spotify Liked Song seed
-        if let seedTrack = recentLocal.first ?? (await likedTracks.shuffled().first) {
+        let likedPool = await likedTracks
+        if let seedTrack = recentLocal.first ?? likedPool.shuffled().first {
             var opts = RadioOptions.default
             opts.limit = 12
             if let radio = await SpotifyRadioService.shared.fetchRadio(for: seedTrack.toSongItem(), options: opts) {
