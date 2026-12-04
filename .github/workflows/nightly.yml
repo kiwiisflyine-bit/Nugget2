@@ -20,7 +20,7 @@ env:
 jobs:
   build-ios:
     name: Build iOS IPA
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     # Skip bot commits created by release publishing.
     if: >-
       github.event_name == 'pull_request' ||
