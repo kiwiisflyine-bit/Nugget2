@@ -538,11 +538,13 @@ actor SpotifyLibraryService {
 
     func fetchHomeQuery(facet: String? = nil) async -> [String: Any]? {
         guard let creds = try? await credentials() else { return nil }
+        let spT = await CanvasSpotifyToken.shared.spT() ?? ""
+        let normalizedFacet = (facet?.lowercased() == "all") ? "" : (facet ?? "")
         let vars: [String: Any] = [
             "timeZone": TimeZone.current.identifier,
-            "sp_t": "",
-            "facet": facet ?? "",
-            "sectionItemsLimit": 12
+            "sp_t": spT,
+            "facet": normalizedFacet,
+            "sectionItemsLimit": 20
         ]
         return await queryPathfinder(operation: Operation.home, variables: vars, creds: creds)
     }
