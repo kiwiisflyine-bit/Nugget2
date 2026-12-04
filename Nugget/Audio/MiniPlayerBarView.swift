@@ -184,7 +184,10 @@ struct MiniPlayerBarView: View {
                     .resizable()
                     .scaledToFill()
             } else {
-                MiniArtworkView(videoId: videoId)
+                MiniArtworkView(
+                    videoId: videoId,
+                    fallbackThumbnailUrl: np.queueSongs.first(where: { $0.videoId == videoId })?.thumbnailUrl
+                )
             }
         }
         .frame(width: artworkSize, height: artworkSize)
@@ -329,6 +332,7 @@ struct MiniPlayerBarView: View {
 @MainActor
 private struct MiniArtworkView: View {
     let videoId: String
+    var fallbackThumbnailUrl: String? = nil
 
     @State private var uiImage: UIImage?
 
@@ -349,11 +353,17 @@ private struct MiniArtworkView: View {
     }
 
     private func load() {
-        if let cached = cachedArtwork(for: videoId) {
+        if let cached = cachedArtwork(for: videoId, fallbackThumbnailUrl: fallbackThumbnailUrl) {
             uiImage = cached
             return
         }
-        guard let url = URL(string: NowPlaying.artworkURL(for: videoId)) else { return }
+        let targetString: String? = {
+            if let fallbackThumbnailUrl, !fallbackThumbnailUrl.isEmpty {
+                return ArtworkURLs.highRes(fallbackThumbnailUrl) ?? fallbackThumbnailUrl
+            }
+            return SpotifyTrackMatcher.isSyntheticId(videoId) ? nil : NowPlaying.artworkURL(for: videoId)
+        }()
+        guard let targetString, let url = URL(string: targetString) else { return }
         loggedTask(Log.nowPlaying, "Mini artwork load failed") {
             let image = try await ArtworkLoader.image(for: url)
             let cropped = image.centerCroppedSquare()
@@ -363,7 +373,13 @@ private struct MiniArtworkView: View {
 }
 
 @MainActor
-private func cachedArtwork(for videoId: String) -> UIImage? {
-    guard let url = URL(string: NowPlaying.artworkURL(for: videoId)) else { return nil }
+private func cachedArtwork(for videoId: String, fallbackThumbnailUrl: String? = nil) -> UIImage? {
+    let targetString: String? = {
+        if let fallbackThumbnailUrl, !fallbackThumbnailUrl.isEmpty {
+            return ArtworkURLs.highRes(fallbackThumbnailUrl) ?? fallbackThumbnailUrl
+        }
+        return SpotifyTrackMatcher.isSyntheticId(videoId) ? nil : NowPlaying.artworkURL(for: videoId)
+    }()
+    guard let targetString, let url = URL(string: targetString) else { return nil }
     return ArtworkLoader.cachedImage(for: url)?.centerCroppedSquare()
 }
