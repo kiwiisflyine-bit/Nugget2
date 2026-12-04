@@ -109,7 +109,9 @@ enum YTItemRouter {
                 appendRoute(.artist(browseId: a.browseId))
             }
         case .playlist(let p):
-            if p.id.hasPrefix("spotify:playlist:") {
+            if p.id == "spotify:collection" {
+                appendRoute(.spotifyLikedSongs)
+            } else if p.id.hasPrefix("spotify:playlist:") {
                 let id = String(p.id.dropFirst("spotify:playlist:".count))
                 appendRoute(.spotifyPlaylist(playlistId: id))
             } else {
